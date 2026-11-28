@@ -791,6 +791,7 @@ internal sealed class BridgeHost : IDisposable
         yield return new VsFindImplementationsTool();  // interface/abstract -> concrete + overrides
         yield return new VsCallHierarchyTool();        // transitive callers / direct callees
         yield return new VsTypeHierarchyTool();        // base chain+interfaces / derived types
+        yield return new VsTypeMembersTool();          // members across partial parts (+ inherited)
     }
 
     /// <summary>Best-effort workspace root for the lockfile: the open solution's directory, else none.</summary>

@@ -151,10 +151,11 @@ The intended workflow is search, take the `symbolId`, then navigate.
 | `vs_find_implementations` | Concrete implementations of an interface or interface member, overrides of an abstract or virtual member, or derived classes of a base. Exact, via Roslyn. |
 | `vs_call_hierarchy` | `direction:"callers"` (default): who transitively calls a method, as a depth-limited, cycle-guarded tree with call sites, for impact analysis. `direction:"callees"`: what the method directly calls (depth 1). |
 | `vs_type_hierarchy` | `direction:"derived"` (default): subtypes and implementors. `direction:"base"`: the base-class chain and implemented interfaces. |
+| `vs_type_members` | A type's members across all its partial declarations (fields, properties, methods, constructors, events, nested types), one line each: signature with accessibility and modifiers, `line` (plus `file` when the member sits in another partial part) and `symbolId`. `name` filters by substring (the cheap "is this name taken?" check before adding a member); `includeInherited:true` adds non-private members of the base types, nearest first, with hidden or overridden ones dropped and a `from` field. Addressing a member resolves to its containing type. |
 | `vs_decompile` | A framework or NuGet symbol with no source (a method or type in a referenced DLL), returned as decompiled C#. The one thing reading the repo cannot give you. See [above](#reading-library-bodies-vs_decompile). |
 | `vs_solution_model` | The evaluated project graph: target frameworks, resolved package versions (transitive with `project`), project references, active configuration/platform, analyzers, and evaluated MSBuild properties. Takes no symbol; `project` narrows to one project in full, `properties` evaluates extra property names. Works for any project the solution loads (C++ projects report configuration and properties only). See [above](#the-evaluated-project-graph-vs_solution_model). |
 
-Output is bounded but signaled. Large results are capped (references 200, implementations and hierarchy 120, search 80, caller depth 3; solution model 150 projects, 80 direct and 300 transitive packages per project) and carry `{"truncated":true,"note":"..."}` so the model knows to narrow its query.
+Output is bounded but signaled. Large results are capped (references 200, implementations and hierarchy 120, type members 300, search 80, caller depth 3; solution model 150 projects, 80 direct and 300 transitive packages per project) and carry `{"truncated":true,"note":"..."}` so the model knows to narrow its query.
 
 ---
 

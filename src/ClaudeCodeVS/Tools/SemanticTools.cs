@@ -357,3 +357,45 @@ internal sealed class VsTypeHierarchyTool : IIdeTool
         return result;
     }
 }
+
+/// <summary>vs_type_members — a type's members across all partial parts, optionally plus inherited ones.</summary>
+internal sealed class VsTypeMembersTool : IIdeTool
+{
+    public string Name => "vs_type_members";
+    public string Description =>
+        "List a type's members (fields, properties, methods, constructors, events, nested types) across ALL its "
+        + "partial declarations, each as a one-line signature with accessibility/modifiers, line and symbolId. "
+        + "Far cheaper than reading the file, and right where grep is wrong (partial parts in other files, inherited "
+        + "members). Use it before adding a member to check the name is free, or to get a type's shape. "
+        + "includeInherited=true adds non-private members from base types (nearest first, hidden/overridden ones "
+        + "dropped) with 'from'. 'name' filters by substring. Address the type - or any of its members - by "
+        + "symbolId (from vs_search_symbols) or file+line. C#/VB only; works for framework/NuGet types too.";
+
+    public JToken Schema
+    {
+        get
+        {
+            var s = SemanticSchemas.Target("list the members of the type at");
+            var props = (JObject)s["properties"]!;
+            props["name"] = new JObject
+            {
+                ["type"] = "string",
+                ["description"] = "Only members whose name contains this (case-insensitive) - e.g. check whether 'Model' is taken.",
+            };
+            props["includeInherited"] = new JObject
+            {
+                ["type"] = "boolean",
+                ["description"] = "Also list non-private members inherited from base types (default false; can be long for UI base classes).",
+            };
+            return s;
+        }
+    }
+
+    public async Task<object> InvokeAsync(JToken args, CancellationToken ct)
+    {
+        var result = await RoslynReader.TypeMembersAsync(args ?? new JObject(), ct);
+        Log.Info($"vs_type_members -> {VsSearchSymbolsTool.Summary(result, "members")}"
+            + (result["inheritedCount"] is { } inh ? $", {inh} inherited" : ""));
+        return result;
+    }
+}

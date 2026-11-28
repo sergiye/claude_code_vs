@@ -558,6 +558,133 @@ internal static class RoslynReader
         return payload;
     }
 
+    private const int MaxTypeMembers = 300;
+
+    // Accessibility + modifiers + type in one string ("public static int Count { get; private set; }"), so a
+    // member costs one field instead of five.
+    private static readonly SymbolDisplayFormat MemberFormat = SymbolDisplayFormat.MinimallyQualifiedFormat
+        .WithMemberOptions(SymbolDisplayMemberOptions.IncludeAccessibility | SymbolDisplayMemberOptions.IncludeModifiers
+            | SymbolDisplayMemberOptions.IncludeType | SymbolDisplayMemberOptions.IncludeParameters
+            | SymbolDisplayMemberOptions.IncludeRef | SymbolDisplayMemberOptions.IncludeExplicitInterface)
+        .WithKindOptions(SymbolDisplayKindOptions.IncludeTypeKeyword);
+
+    /// <summary>
+    /// The members of a type across ALL its partial declarations, optionally plus what it inherits - the
+    /// question grep answers wrong (a partial part in another file, a base-class member). Accessors and
+    /// compiler-generated members are skipped; a member address resolves to its containing type.
+    /// </summary>
+    public static async Task<JObject> TypeMembersAsync(JToken args, CancellationToken ct)
+    {
+        var solution = await GetSolutionOffThreadAsync(ct);
+        if (solution == null || !solution.Projects.Any()) return Unavailable();
+        var (symbol, error) = await ResolveSymbolAsync(solution, args, ct);
+        if (symbol == null) return error!;
+        var type = symbol as INamedTypeSymbol ?? symbol.ContainingType;
+        if (type == null)
+            return Err($"'{symbol.Name}' is a {symbol.Kind} with no containing type — address a class/struct/interface/record or one of its members.");
+
+        var filter = (string?)args?["name"];
+        bool inherited = (bool?)args?["includeInherited"] == true;
+
+        var files = type.Locations.Where(l => l.IsInSource).Select(l => l.GetLineSpan().Path)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        string? primaryFile = files.FirstOrDefault();
+
+        bool Listed(ISymbol m)
+        {
+            if (m.IsImplicitlyDeclared) return false;
+            if (m is IMethodSymbol ms && ms.MethodKind is MethodKind.PropertyGet or MethodKind.PropertySet
+                    or MethodKind.EventAdd or MethodKind.EventRemove or MethodKind.EventRaise) return false;
+            return string.IsNullOrEmpty(filter) || m.Name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        JObject Describe(ISymbol m, bool withFile)
+        {
+            var o = new JObject
+            {
+                ["kind"] = m is IMethodSymbol { MethodKind: MethodKind.Constructor or MethodKind.StaticConstructor } ? "Constructor" : m.Kind.ToString(),
+                ["signature"] = m.ToDisplayString(MemberFormat),
+            };
+            var loc = m.Locations.FirstOrDefault(l => l.IsInSource);
+            if (loc != null)
+            {
+                var span = loc.GetLineSpan();
+                if (withFile || !string.Equals(span.Path, primaryFile, StringComparison.OrdinalIgnoreCase)) o["file"] = span.Path;
+                o["line"] = span.StartLinePosition.Line + 1;
+            }
+            o["symbolId"] = m.GetDocumentationCommentId();
+            return o;
+        }
+
+        // Source order (file, then line) reads like the code; metadata members have no location, so by name.
+        static (string, int, string) Order(ISymbol m)
+        {
+            var loc = m.Locations.FirstOrDefault(l => l.IsInSource);
+            return loc == null ? ("", 0, m.Name) : (loc.GetLineSpan().Path, loc.GetLineSpan().StartLinePosition.Line, m.Name);
+        }
+
+        var members = new JArray();
+        bool truncated = false;
+        foreach (var m in type.GetMembers().Where(Listed).OrderBy(Order))
+        {
+            if (members.Count >= MaxTypeMembers) { truncated = true; break; }
+            members.Add(Describe(m, withFile: false));
+        }
+
+        var payload = new JObject
+        {
+            ["available"] = true,
+            ["type"] = DescribeSymbol(type, type.GetDocumentationCommentId()),
+        };
+        if (files.Count > 1) payload["partialFiles"] = new JArray(files);
+        if (type.BaseType is { SpecialType: not SpecialType.System_Object } bt && type.TypeKind != TypeKind.Struct)
+            payload["baseType"] = bt.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+        if (!string.IsNullOrEmpty(filter)) payload["filter"] = filter;
+        payload["count"] = members.Count;
+        payload["members"] = members;
+
+        if (inherited)
+        {
+            // Nearest base first; a member the type (or a nearer base) re-declares by signature is hidden.
+            var seen = new HashSet<string>(type.GetMembers().Select(MemberKey), StringComparer.Ordinal);
+            var inh = new JArray();
+            IEnumerable<INamedTypeSymbol> sources = type.TypeKind == TypeKind.Interface ? type.AllInterfaces : BaseChain(type);
+            foreach (var src in sources)
+            {
+                foreach (var m in src.GetMembers().Where(Listed).OrderBy(Order))
+                {
+                    if (m.DeclaredAccessibility == Accessibility.Private || m is IMethodSymbol { MethodKind: MethodKind.Constructor or MethodKind.StaticConstructor })
+                        continue;
+                    if (!seen.Add(MemberKey(m))) continue;
+                    if (members.Count + inh.Count >= MaxTypeMembers) { truncated = true; break; }
+                    var o = Describe(m, withFile: true);
+                    o["from"] = src.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+                    inh.Add(o);
+                }
+                if (truncated) break;
+            }
+            payload["inheritedCount"] = inh.Count;
+            payload["inherited"] = inh;
+        }
+
+        Mark(payload, truncated, MaxTypeMembers, "members");
+        return payload;
+    }
+
+    /// <summary>Name + parameter types, without the declaring type: equal for a member and the one it hides/overrides.</summary>
+    private static string MemberKey(ISymbol m) => m switch
+    {
+        IMethodSymbol ms => ms.Name + "`" + ms.Arity + "(" + string.Join(",", ms.Parameters.Select(p => p.Type.ToDisplayString())) + ")",
+        IPropertySymbol { IsIndexer: true } ps => "this[" + string.Join(",", ps.Parameters.Select(p => p.Type.ToDisplayString())) + "]",
+        _ => m.Name,
+    };
+
+    private static IEnumerable<INamedTypeSymbol> BaseChain(INamedTypeSymbol type)
+    {
+        for (var bt = type.BaseType; bt != null && bt.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType); bt = bt.BaseType)
+            yield return bt;
+    }
+
     /// <summary>
     /// Call hierarchy. "callers": who transitively calls this method (recursive to a depth, cycle-guarded) —
     /// the high-value impact-analysis direction. "callees": what this method directly calls (depth 1, via the
