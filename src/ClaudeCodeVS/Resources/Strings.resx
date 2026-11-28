@@ -147,8 +147,8 @@ Its transcript, file history and other session data will be removed permanently.
   <data name="EditsDiffAfterFormat" xml:space="preserve">
     <value>{0} (after)</value>
   </data>
-  <data name="SessionsOpenCountFormat" xml:space="preserve">
-    <value>{0} open</value>
+  <data name="SessionsCountTooltipFormat" xml:space="preserve">
+    <value>{0} open · {1} sessions</value>
   </data>
   <data name="SessionsNoMatch" xml:space="preserve">
     <value>No sessions match the filter.</value>

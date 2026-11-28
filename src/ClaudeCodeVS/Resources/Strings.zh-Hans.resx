@@ -149,8 +149,8 @@
   <data name="EditsDiffAfterFormat" xml:space="preserve">
     <value>{0}（之后）</value>
   </data>
-  <data name="SessionsOpenCountFormat" xml:space="preserve">
-    <value>{0} 个已打开</value>
+  <data name="SessionsCountTooltipFormat" xml:space="preserve">
+    <value>{0} 个已打开 · 共 {1} 个会话</value>
   </data>
   <data name="SessionsNoMatch" xml:space="preserve">
     <value>没有与筛选条件匹配的会话。</value>

@@ -87,7 +87,7 @@ internal static class Strings
     internal static string EditsDiffAfterFormat => S(nameof(EditsDiffAfterFormat));
 
     // ---- Panel: SESSIONS tab ----
-    internal static string SessionsOpenCountFormat => S(nameof(SessionsOpenCountFormat));
+    internal static string SessionsCountTooltipFormat => S(nameof(SessionsCountTooltipFormat));
     internal static string SessionsNoMatch => S(nameof(SessionsNoMatch));
     internal static string SessionsFilterHint => S(nameof(SessionsFilterHint));
     internal static string SessionsGroupToday => S(nameof(SessionsGroupToday));

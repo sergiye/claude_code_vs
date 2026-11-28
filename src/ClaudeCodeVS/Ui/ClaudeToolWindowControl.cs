@@ -1185,14 +1185,21 @@ internal sealed class ClaudeToolWindowControl : UserControl
         _sessionsList.Children.Clear();
         _sessionRows.Clear();
 
-        // Tab badge: how many of these sessions are open right now (here or in any other CLI). One registry
-        // prune + one scan snapshot for the whole list, not a process check per session.
+        // Tab badge: "● 2 · 37" = open right now (here or in any other CLI), in the open-dot green, then the
+        // total in dim text. The total is this list's count, so it always matches the rows on the tab. One
+        // registry prune + one scan snapshot for the whole list, not a process check per session.
         var openIds = Sessions.SessionWindows.OpenIds();
         openIds.UnionWith(Sessions.ExternalSessions.LastScan());
         int open = list.Count(s => openIds.Contains(s.Id));
-        _tabSessionsBadge.Text = "● " + open;
-        _tabSessionsBadge.ToolTip = string.Format(Strings.SessionsOpenCountFormat, open);
-        _tabSessionsBadge.Visibility = open > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _tabSessionsBadge.Inlines.Clear();
+        if (open > 0)
+        {
+            _tabSessionsBadge.Inlines.Add(new Run("● " + open) { Foreground = OpenDot });
+            _tabSessionsBadge.Inlines.Add(new Run(" · ") { Foreground = DimText });
+        }
+        _tabSessionsBadge.Inlines.Add(new Run(list.Count.ToString()) { Foreground = DimText });
+        _tabSessionsBadge.ToolTip = string.Format(Strings.SessionsCountTooltipFormat, open, list.Count);
+        _tabSessionsBadge.Visibility = list.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         if (list.Count == 0)
         {
