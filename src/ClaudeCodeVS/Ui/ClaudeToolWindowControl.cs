@@ -787,7 +787,9 @@ internal sealed class ClaudeToolWindowControl : UserControl
     private void RenderUsage()
     {
         var usage = BridgeStatus.Limits;
-        if (usage == null || !usage.HasCurrent || !BridgeStatus.UsageStatusLine)
+        if (usage != null && !usage.HasCurrent) usage = null;
+        var model = BridgeStatus.CurrentModel;
+        if ((usage == null && model == null) || !BridgeStatus.UsageStatusLine)
         {
             _usageGrid.Visibility = Visibility.Collapsed;
             _usageSignature = null;
@@ -797,7 +799,7 @@ internal sealed class ClaudeToolWindowControl : UserControl
         // Runs every second: rebuild only when what the rows say changes (values, a window expiring, or
         // the day rolling over, which turns "Sun 1:00" into "1:00").
         string Sig(UsageWindow? w) => w == null || !w.IsCurrent ? "-" : $"{Math.Round(w.Percent)}@{w.ResetsAt?.ToUnixTimeSeconds()}";
-        var signature = $"{Sig(usage.FiveHour)}|{Sig(usage.SevenDay)}|{Sig(usage.Spend)}|{DateTime.Today:yyyyMMdd}";
+        var signature = $"{model?.Name}|{model?.Effort}|{model?.Fast}|{Sig(usage?.FiveHour)}|{Sig(usage?.SevenDay)}|{Sig(usage?.Spend)}|{DateTime.Today:yyyyMMdd}";
         if (signature == _usageSignature) return;
         _usageSignature = signature;
 
@@ -840,9 +842,31 @@ internal sealed class ClaudeToolWindowControl : UserControl
             Grid.SetColumn(value, 2);
             _usageGrid.Children.Add(value);
         }
-        Add(usage.FiveHour, Strings.UsageFiveHourLabel);
-        Add(usage.SevenDay, Strings.UsageSevenDayLabel);
-        Add(usage.Spend, Strings.UsageSpendLabel);
+        if (model != null)
+        {
+            _usageGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            var name = Font(new TextBlock { Text = Strings.ModelLabel, Margin = new Thickness(0, 1, 8, 1), VerticalAlignment = VerticalAlignment.Center }, 1.0);
+            name.SetResourceReference(ForegroundProperty, VsBrushes.ToolWindowTextKey);
+            _usageGrid.Children.Add(name);
+
+            var value = Font(new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = Strings.ModelTooltip }, 1.0);
+            value.SetResourceReference(ForegroundProperty, VsBrushes.ToolWindowTextKey);
+            value.Inlines.Add(new Run(model.Name) { FontWeight = FontWeights.SemiBold });
+            if (model.Effort != null)
+                value.Inlines.Add(new Run("  " + string.Format(Strings.ModelEffortFormat, model.Effort)) { Foreground = DimText });
+            if (model.Fast)
+                value.Inlines.Add(new Run("  " + Strings.ModelFastMode) { Foreground = DimText });
+            Grid.SetColumn(value, 1);
+            Grid.SetColumnSpan(value, 2);
+            _usageGrid.Children.Add(value);
+        }
+        if (usage != null)
+        {
+            Add(usage.FiveHour, Strings.UsageFiveHourLabel);
+            Add(usage.SevenDay, Strings.UsageSevenDayLabel);
+            Add(usage.Spend, Strings.UsageSpendLabel);
+        }
         _usageGrid.Visibility = Visibility.Visible;
     }
 

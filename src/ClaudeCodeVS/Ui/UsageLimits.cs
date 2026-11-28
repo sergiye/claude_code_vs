@@ -56,3 +56,28 @@ internal sealed class UsageLimits
         return new UsageWindow { Percent = Math.Max(0, Math.Min(100, (double)percent)), ResetsAt = resets };
     }
 }
+
+/// <summary>
+/// The session's model as its status line reports it (<c>model.display_name</c>, <c>effort.level</c>,
+/// <c>fast_mode</c>). Effort is null for models without an effort setting.
+/// </summary>
+internal sealed class SessionModel : IEquatable<SessionModel>
+{
+    public SessionModel(string name, string? effort, bool fast)
+    {
+        Name = name;
+        Effort = effort;
+        Fast = fast;
+    }
+
+    public string Name { get; }
+    public string? Effort { get; }
+    public bool Fast { get; }
+
+    public bool Equals(SessionModel? other) =>
+        other != null && Name == other.Name && Effort == other.Effort && Fast == other.Fast;
+
+    public override bool Equals(object? obj) => Equals(obj as SessionModel);
+
+    public override int GetHashCode() => (Name, Effort, Fast).GetHashCode();
+}

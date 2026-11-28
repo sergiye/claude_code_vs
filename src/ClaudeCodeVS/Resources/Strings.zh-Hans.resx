@@ -179,6 +179,18 @@
   <data name="UsageTooltip" xml:space="preserve">
     <value>Claude 订阅用量：滚动 5 小时窗口和每周限额（或网关支出限额），由 Claude Code 状态栏报告。会话运行期间会更新。</value>
   </data>
+  <data name="ModelLabel" xml:space="preserve">
+    <value>模型</value>
+  </data>
+  <data name="ModelEffortFormat" xml:space="preserve">
+    <value>推理强度 {0}</value>
+  </data>
+  <data name="ModelFastMode" xml:space="preserve">
+    <value>快速模式</value>
+  </data>
+  <data name="ModelTooltip" xml:space="preserve">
+    <value>当前会话的模型和推理强度，由 Claude Code 状态栏报告。可在终端中使用 /model 和 /effort 更改。</value>
+  </data>
   <data name="SessionsEmpty" xml:space="preserve">
     <value>此工作区还没有已保存的会话。</value>
   </data>

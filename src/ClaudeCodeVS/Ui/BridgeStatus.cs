@@ -222,7 +222,7 @@ internal static class BridgeStatus
         if (UsageStatusLine == value) return;
         UsageStatusLine = value;
         PanelSettings.SetBool(PanelSettings.UsageStatusLineKey, value);
-        if (!value) Limits = null; // stale the moment nothing refreshes it
+        if (!value) { Limits = null; CurrentModel = null; } // stale the moment nothing refreshes them
         Changed?.Invoke();
     }
 
@@ -278,6 +278,16 @@ internal static class BridgeStatus
     public static void SetLimits(UsageLimits limits)
     {
         Limits = limits;
+        Changed?.Invoke();
+    }
+
+    /// <summary>The model/effort an owned session's status line last reported, or null.</summary>
+    public static SessionModel? CurrentModel { get; private set; }
+
+    public static void SetModel(SessionModel model)
+    {
+        if (CurrentModel != null && CurrentModel.Equals(model)) return; // the status line repeats it on every refresh
+        CurrentModel = model;
         Changed?.Invoke();
     }
 

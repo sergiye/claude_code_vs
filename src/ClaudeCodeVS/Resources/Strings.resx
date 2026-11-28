@@ -177,6 +177,18 @@ Its transcript, file history and other session data will be removed permanently.
   <data name="UsageTooltip" xml:space="preserve">
     <value>Claude subscription usage: the rolling 5-hour window and the weekly limit (or a gateway spend limit), as reported by the Claude Code status line. Updates while a session is working.</value>
   </data>
+  <data name="ModelLabel" xml:space="preserve">
+    <value>Model</value>
+  </data>
+  <data name="ModelEffortFormat" xml:space="preserve">
+    <value>effort {0}</value>
+  </data>
+  <data name="ModelFastMode" xml:space="preserve">
+    <value>fast mode</value>
+  </data>
+  <data name="ModelTooltip" xml:space="preserve">
+    <value>The current session's model and effort level, as reported by the Claude Code status line. Change them in the terminal with /model and /effort.</value>
+  </data>
   <data name="SessionsEmpty" xml:space="preserve">
     <value>No saved sessions for this workspace yet.</value>
   </data>

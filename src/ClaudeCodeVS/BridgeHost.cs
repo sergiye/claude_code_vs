@@ -187,6 +187,7 @@ internal sealed class BridgeHost : IDisposable
         {
             if (Ui.UsageLimits.Parse(rateLimits) is { } limits) Ui.BridgeStatus.SetLimits(limits);
         };
+        _server.ModelReceived = (model, effort, fast) => Ui.BridgeStatus.SetModel(new Ui.SessionModel(model, effort, fast));
 
         // Stats: the Stop hook POSTs the transcript path to /usage; we parse it for tokens/cost.
         _server.UsageHandler = UsageTracker.UpdateFromTranscriptAsync;

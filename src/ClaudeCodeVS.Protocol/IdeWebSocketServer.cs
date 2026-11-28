@@ -529,6 +529,12 @@ public sealed class IdeWebSocketServer
     /// </summary>
     public Action<JObject>? RateLimitsReceived { get; set; }
 
+    /// <summary>
+    /// Raised with the owned session's model display name, effort level (null when the model has no effort
+    /// setting) and fast-mode flag, from the same status-line POST.
+    /// </summary>
+    public Action<string, string?, bool>? ModelReceived { get; set; }
+
     private void HandleStatusLineRequest(HttpListenerContext ctx, JObject o)
     {
         // Answer first: the status-line script is on the CLI's render path and gets cancelled by the next
@@ -537,6 +543,12 @@ public sealed class IdeWebSocketServer
         try
         {
             if (o["rate_limits"] is JObject limits) RateLimitsReceived?.Invoke(limits);
+            var model = (string?)o["model"];
+            if (!string.IsNullOrEmpty(model))
+            {
+                var effort = (string?)o["effort"];
+                ModelReceived?.Invoke(model!, string.IsNullOrEmpty(effort) ? null : effort, (bool?)o["fast_mode"] == true);
+            }
         }
         catch (Exception e)
         {

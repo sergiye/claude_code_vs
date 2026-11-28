@@ -2,10 +2,11 @@
 # statusLine command (auto-installed by the Claude Code VS extension). The CLI hands its status-line data
 # to this script on stdin; it is the only place the CLI exposes the subscription usage windows
 # (rate_limits.five_hour / seven_day / spend_limit) to a process outside it. Two jobs:
-#   1. report rate_limits to the VS bridge's /statusline endpoint, so the panel can show them;
+#   1. report rate_limits and the session's model/effort to the VS bridge's /statusline endpoint, so the
+#      panel can show them;
 #   2. print the status line. If the user already had one, it is recorded in vs-statusline-inner.json
 #      next to this file and run here with the same input, so their status line keeps working;
-#      otherwise a short usage summary is printed.
+#      otherwise a short model + usage summary is printed.
 # Never fails the CLI: every step is best-effort and the script always exits 0.
 $ErrorActionPreference = 'Stop'
 $raw = ''
@@ -18,7 +19,7 @@ try {
 
 # ---- 1. report to the bridge ------------------------------------------------------------------------
 try {
-    if ($p -and $p.rate_limits) {
+    if ($p -and ($p.rate_limits -or $p.model)) {
         $cwd = [string]$p.cwd
         if (-not $cwd -and $p.workspace) { $cwd = [string]$p.workspace.current_dir }
 
@@ -50,7 +51,10 @@ try {
         foreach ($cand in ($cands | Sort-Object Score -Descending)) {
             if (Test-Port $cand.Port) {
                 # pid identifies the session for the bridge's ownership gate (it sits under the CLI's pid).
-                $body = @{ rate_limits = $p.rate_limits; cwd = $cwd; transcript_path = [string]$p.transcript_path; pid = $PID; entrypoint = [string]$env:CLAUDE_CODE_ENTRYPOINT } | ConvertTo-Json -Compress -Depth 6
+                $model = $null
+                if ($p.model) { $model = [string]$p.model.display_name; if (-not $model) { $model = [string]$p.model.id } }
+                $effort = if ($p.effort) { [string]$p.effort.level } else { $null }
+                $body = @{ rate_limits = $p.rate_limits; model = $model; effort = $effort; fast_mode = [bool]$p.fast_mode; cwd = $cwd; transcript_path = [string]$p.transcript_path; pid = $PID; entrypoint = [string]$env:CLAUDE_CODE_ENTRYPOINT } | ConvertTo-Json -Compress -Depth 6
                 Invoke-RestMethod -Uri "http://127.0.0.1:$($cand.Port)/statusline" -Method Post `
                     -ContentType 'application/json; charset=utf-8' `
                     -Headers @{ 'x-claude-code-ide-authorization' = $cand.Token } `
@@ -117,6 +121,12 @@ try {
 if (-not $printed) {
     try {
         $parts = @()
+        if ($p -and $p.model) {
+            $m = [string]$p.model.display_name; if (-not $m) { $m = [string]$p.model.id }
+            if ($p.effort -and $p.effort.level) { $m += ' (' + [string]$p.effort.level + ')' }
+            if ($p.fast_mode) { $m += ' fast' }
+            if ($m) { $parts += $m }
+        }
         $rl = if ($p) { $p.rate_limits } else { $null }
         if ($rl) {
             if ($rl.five_hour -and $rl.five_hour.used_percentage -ne $null) { $parts += ('5h ' + [math]::Round([double]$rl.five_hour.used_percentage) + '%') }
