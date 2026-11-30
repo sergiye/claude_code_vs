@@ -91,9 +91,12 @@
        builds into zh-Hans\ClaudeCodeVS.resources.dll, which must ride in the .vsix next to the main
        assembly for VS-in-Chinese to pick it up (see the BundleSatelliteInVsix target). Accessors are
        hand-written in Resources\Strings.cs - no designer file, the repo builds from the CLI. -->
+  <PropertyGroup>
+    <IncludeZhHans Condition="'$(SatelliteResourceLanguages)' == '' Or $([System.String]::Copy(';$(SatelliteResourceLanguages);').Contains(';zh-Hans;'))">true</IncludeZhHans>
+  </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Resources\Strings.resx" />
-    <EmbeddedResource Include="Resources\Strings.zh-Hans.resx" />
+    <EmbeddedResource Include="Resources\Strings.zh-Hans.resx" Condition="'$(IncludeZhHans)' == 'true'" />
   </ItemGroup>
 
   <!-- Hook scripts, embedded so the extension can write them into a workspace's .claude/ folder on
@@ -157,7 +160,7 @@
        but NOT the current project's satellite assemblies, so place the zh-Hans satellite in the .vsix
        explicitly. It must land in zh-Hans\ NEXT TO ClaudeCodeVS.dll (vsix root) - that's where .NET
        probes for satellites of an assembly loaded from the extension folder. -->
-  <Target Name="BundleSatelliteInVsix" BeforeTargets="GetVsixSourceItems">
+  <Target Name="BundleSatelliteInVsix" BeforeTargets="GetVsixSourceItems" Condition="'$(IncludeZhHans)' == 'true'">
     <ItemGroup>
       <VSIXSourceItem Include="$(OutputPath)zh-Hans\$(AssemblyName).resources.dll">
         <VSIXSubPath>zh-Hans</VSIXSubPath>
