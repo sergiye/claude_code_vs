@@ -96,8 +96,9 @@ public sealed class IdeWebSocketServer
     /// Raised when the Stop hook POSTs /usage - i.e. Claude finished a turn. The usage refresh is the
     /// payload; this event is the *signal* (BridgeHost raises the "Claude finished" notification from
     /// it). Fired before the usage parse so a slow transcript read never delays the notification.
+    /// Carries the session's transcript path (null from hook scripts that send none).
     /// </summary>
-    public event Action? StopReceived;
+    public event Action<string?>? StopReceived;
 
     /// <summary>
     /// Handles a POST /notify request from the Notification hook: the CLI needs the user's attention
@@ -499,7 +500,7 @@ public sealed class IdeWebSocketServer
         // The Stop hook is the only /usage caller, so a (workspace-owned) hit here means the turn
         // ended. Signal first - the transcript parse below can be slow and the notification
         // shouldn't wait on it.
-        try { StopReceived?.Invoke(); } catch { }
+        try { StopReceived?.Invoke((string?)o["transcript_path"]); } catch { }
         try
         {
             var transcript = (string?)o["transcript_path"] ?? "";
@@ -531,9 +532,10 @@ public sealed class IdeWebSocketServer
 
     /// <summary>
     /// Raised with the owned session's model display name, effort level (null when the model has no effort
-    /// setting) and fast-mode flag, from the same status-line POST.
+    /// setting) and fast-mode flag, from the same status-line POST. The first argument is the session's
+    /// transcript path (null from status-line scripts that send none).
     /// </summary>
-    public Action<string, string?, bool>? ModelReceived { get; set; }
+    public Action<string?, string, string?, bool>? ModelReceived { get; set; }
 
     private void HandleStatusLineRequest(HttpListenerContext ctx, JObject o)
     {
@@ -547,7 +549,7 @@ public sealed class IdeWebSocketServer
             if (!string.IsNullOrEmpty(model))
             {
                 var effort = (string?)o["effort"];
-                ModelReceived?.Invoke(model!, string.IsNullOrEmpty(effort) ? null : effort, (bool?)o["fast_mode"] == true);
+                ModelReceived?.Invoke((string?)o["transcript_path"], model!, string.IsNullOrEmpty(effort) ? null : effort, (bool?)o["fast_mode"] == true);
             }
         }
         catch (Exception e)

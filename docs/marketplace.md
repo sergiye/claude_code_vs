@@ -113,7 +113,7 @@ Every action stages a self-describing reference in the CLI composer (never auto-
 
 ### Claude in the IDE's own terminal
 
-`claude` runs inside Visual Studio's docked **Terminal** tool window - the same terminal group as Developer PowerShell - instead of a separate console floating over your desktop. Under the hood this is VS 2026's own terminal engine, reached through an undocumented service, so the launch is guarded: any failure or stall falls back to the classic external console automatically. Prefer the standalone window anyway (a second monitor, or a session that survives closing VS)? The **External console** button next to Launch does exactly that. Details and known quirks: [the quality-of-life guide](https://github.com/firish/claude_code_vs/blob/main/docs/QOL.md#claude-in-the-ides-own-terminal).
+`claude` runs inside Visual Studio's docked **Terminal** tool window - the same terminal group as Developer PowerShell - instead of a separate console floating over your desktop. Under the hood this is VS 2026's own terminal engine, reached through an undocumented service, so the launch is guarded: any failure or stall falls back to the classic external console automatically. Prefer the standalone window anyway (a second monitor, or a session that survives closing VS)? The **External console** button next to New session does exactly that. Details and known quirks: [the quality-of-life guide](https://github.com/firish/claude_code_vs/blob/main/docs/QOL.md#claude-in-the-ides-own-terminal).
 
 ![Claude Code running inside Visual Studio's docked Terminal tool window, in a tab group alongside Developer PowerShell](https://raw.githubusercontent.com/firish/claude_code_vs/main/docs/images/integrated-terminal.png)
 
@@ -161,7 +161,7 @@ After installing, everything lives in one dockable panel: **View > Other Windows
 ## Quickstart
 
 1. Open your project or solution in Visual Studio 2026.
-2. Open the **Claude Code** panel (**View > Other Windows > Claude Code**) and click **Launch Claude Code**. It is also on the **Tools** menu.
+2. Open the **Claude Code** panel (**View > Other Windows > Claude Code**) and click **New session** (▶) on its **SESSIONS** tab. **Tools > Launch Claude Code** does the same.
 3. `claude` opens in Visual Studio's docked **Terminal** window, already connected to the IDE, so you do not need `/ide`. The panel pill turns green and reads **Connected**. (Want a standalone window instead? Click **External console**.)
 4. Ask Claude to make a change. Its edit opens as a diff, and you click **Accept**, **Reject**, or **Reject with feedback**.
 
@@ -198,12 +198,12 @@ This is a protocol bridge, not a re-implementation of the agent. On Launch it st
 
 ## Troubleshooting
 
-- **Panel says "Waiting for CLI":** click **Launch Claude Code**, or run `/ide` in a `claude` terminal and pick *Visual Studio*.
+- **Panel says "Waiting for CLI":** click **New session** on the SESSIONS tab, or run `/ide` in a `claude` terminal and pick *Visual Studio*.
 - **The debugger, test, or semantic tools are missing:** the panel warns when the `vs-debug` and `vs-semantic` servers did not load for a session. Relaunch Claude from the panel and approve the project MCP servers if the CLI prompts.
 - **New files land in the wrong folder:** launch from the extension, which pins the working directory to your workspace, or run `claude` from inside the repo.
 - **getDiagnostics returns nothing:** open the code as a project and confirm the error appears in the Error List.
 - **`claude` opened in a separate console instead of the docked terminal:** the native terminal path failed or timed out and fell back (by design - the reason is in **Output > Claude Code**). Everything still works.
-- **The Claude Code terminal tab turned into Developer PowerShell after restarting VS:** expected - VS restores terminal tabs with the default shell, and the old session's port would be stale anyway. Close the leftover tab and click **Launch Claude Code** again.
+- **The Claude Code terminal tab turned into Developer PowerShell after restarting VS:** expected - VS restores terminal tabs with the default shell, and the old session's port would be stale anyway. Close the leftover tab and click **New session** again.
 - **An attachment chip didn't show up in the CLI's input box:** the CLI drops the reference if it was mid-turn when you attached. Click the chip in the panel to send it again; chips staged before Claude connects send themselves on connect.
 - **Filing a bug:** include the **Output > Claude Code** pane contents and your `claude --version`.
 

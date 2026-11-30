@@ -30,6 +30,8 @@ internal sealed class EditEntry
     public bool Rewritten;         // too many hunks to list: this row stands for the whole file
     public int TotalLines;         // for the rewritten label
     public DateTime When = DateTime.Now;
+    // Global record order across all sessions; the snapshot budget keeps the newest by it.
+    public long Sequence;
     /// <summary>The file before and after the edit, for the panel's "Show diff". Shared by every row of
     /// one edit; null when not kept (very large files).</summary>
     public EditSnapshot? Snapshot;

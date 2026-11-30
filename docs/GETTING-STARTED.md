@@ -1,6 +1,6 @@
 # Getting started
 
-**Where is everything?** One dockable panel: **View > Other Windows > Claude Code**. Open it, click **Launch Claude Code**, and you are running - everything else in this guide starts from that panel. (The launch command is also on the **Tools** menu.)
+**Where is everything?** One dockable panel: **View > Other Windows > Claude Code**. Open it, click **New session** (▶) on its **SESSIONS** tab, and you are running - everything else in this guide starts from that panel. (**Tools > Launch Claude Code** does the same.)
 
 The practical setup: install the extension, launch Claude connected to Visual Studio, and learn the panel and the safety toggles. For what the tools actually do once you are connected, see [`DEBUGGER.md`](DEBUGGER.md), [`TESTING.md`](TESTING.md), [`SEMANTIC.md`](SEMANTIC.md), and [`VISION.md`](VISION.md).
 
@@ -27,7 +27,7 @@ The practical setup: install the extension, launch Claude connected to Visual St
 
 1. Open your project or solution in Visual Studio 2026. Diagnostics and the semantic tools need a loaded project, not a loose file in Open-Folder mode.
 2. Open the **Claude Code** panel from **View > Other Windows > Claude Code**. It is also on the **Tools** menu.
-3. Click **Launch Claude Code**. `claude` opens in Visual Studio's docked **Terminal** window, already connected to the IDE, so you do not need `/ide`. The panel pill turns green and reads **Connected**. (Prefer a standalone window - say, on a second monitor, or one that survives closing VS? Click **External console** instead. Quirks and details: [`QOL.md`](QOL.md#claude-in-the-ides-own-terminal).)
+3. Click **New session** (▶) on the panel's **SESSIONS** tab. `claude` opens in Visual Studio's docked **Terminal** window, already connected to the IDE, so you do not need `/ide`. The panel pill turns green and reads **Connected**. (Prefer a standalone window - say, on a second monitor, or one that survives closing VS? Click **External console** instead. Quirks and details: [`QOL.md`](QOL.md#claude-in-the-ides-own-terminal).)
 4. Ask Claude to make a change. Its edit opens as a diff.
 
 On Launch, the extension writes a few helper scripts into your workspace's `.claude/` folder and registers the `vs-debug` and `vs-semantic` MCP servers in your `.mcp.json`, preserving anything already there. The full list is in the README's [Privacy and security](../README.md#privacy-and-security) section.
@@ -82,7 +82,7 @@ That round-trip is the point. You steer the edit without retyping the whole requ
 
 The **Auto-accept (run wild)** toggle applies edits without opening the diff, for when you want to let it move fast. It is off by default and resets each session, so it is never left on silently. Turn it off to go back to reviewing each edit.
 
-It stays in sync with the CLI's own permission mode (1.14.5): checked at **Launch**, the new session starts in `acceptEdits`, so the CLI itself pre-approves edits from the first prompt. And it works the other way too - if you switch the terminal to auto-accept (shift+tab) or run with `--dangerously-skip-permissions`, the checkbox shows checked and locks while that session pre-approves edits (unchecking it could not bring the diffs back - the approval already happened at the CLI level; the terminal is the lever for a running session).
+It stays in sync with the CLI's own permission mode (1.14.5): checked at launch, the new session starts in `acceptEdits`, so the CLI itself pre-approves edits from the first prompt. And it works the other way too - if you switch the terminal to auto-accept (shift+tab) or run with `--dangerously-skip-permissions`, the checkbox shows checked and locks while that session pre-approves edits (unchecking it could not bring the diffs back - the approval already happened at the CLI level; the terminal is the lever for a running session).
 
 ---
 
@@ -137,7 +137,7 @@ The same toggle gates the test tools that launch the debugger, `vs_debug_test` a
 
 ## Troubleshooting
 
-- **Panel says "Waiting for CLI".** Click **Launch Claude Code**, or run `/ide` in a `claude` terminal and pick *Visual Studio*.
+- **Panel says "Waiting for CLI".** Click **New session** on the SESSIONS tab, or run `/ide` in a `claude` terminal and pick *Visual Studio*.
 - **The debugger, test, or semantic tools are missing.** The panel warns when the `vs-debug` and `vs-semantic` servers did not load for a session. That happens when Claude was launched outside the workspace folder, or the project MCP servers were not approved. Relaunch from the panel, which pins the working directory, and approve the project MCP servers if the CLI prompts.
 - **New files land in the wrong folder.** Launch from the extension, which pins the working directory to your workspace, or run `claude` from inside the repo.
 - **`getDiagnostics` returns nothing.** Open the code as a project and confirm the error appears in the Error List. Loose files in Open-Folder mode have no compiler analysis.

@@ -35,6 +35,8 @@ internal static class SessionWindows
         /// <summary>Retitles the window (UI thread); null when we can't (external console, unknown frame).</summary>
         public Func<string, bool>? SetTitle;
         public string? AppliedTitle;
+        /// <summary>The VS tool window frame hosting the terminal, when we know it (docked launches only).</summary>
+        public object? Frame;
         /// <summary>A terminal WE launched (vs. a session first seen through a hook).</summary>
         public bool Ours;
     }
@@ -63,7 +65,7 @@ internal static class SessionWindows
 
     /// <summary>The terminal exists: attach how to focus (and optionally retitle) it.</summary>
     public static void CompleteLaunch(object handle, Func<Task<bool>> focus,
-        Func<string, bool>? setTitle = null, string? initialTitle = null)
+        Func<string, bool>? setTitle = null, string? initialTitle = null, object? frame = null)
     {
         var e = (Entry)handle;
         lock (Gate)
@@ -71,7 +73,16 @@ internal static class SessionWindows
             e.Focus = focus;
             e.SetTitle = setTitle;
             e.AppliedTitle = initialTitle;
+            e.Frame = frame;
         }
+    }
+
+    /// <summary>The session whose terminal frame satisfies <paramref name="isFrame"/>, or null.</summary>
+    public static string? SessionOfFrame(Func<object, bool> isFrame)
+    {
+        List<Entry> withFrames;
+        lock (Gate) withFrames = Entries.Where(e => e.Frame != null && e.Id != null).ToList();
+        return withFrames.FirstOrDefault(e => isFrame(e.Frame!))?.Id;
     }
 
     /// <summary>The launch failed: forget it.</summary>
@@ -156,6 +167,12 @@ internal static class SessionWindows
     public static void CliDisconnected(int cliPid)
     {
         lock (Gate) Prune();
+    }
+
+    /// <summary>The session last observed running under CLI <paramref name="cliPid"/>, or null.</summary>
+    public static string? SessionOfCli(int cliPid)
+    {
+        lock (Gate) return Entries.FirstOrDefault(e => e.CliPid == cliPid)?.Id;
     }
 
     /// <summary>Every session id currently open through this registry - one prune for a whole list.</summary>

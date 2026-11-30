@@ -20,8 +20,8 @@ using Microsoft.VisualStudio.Shell;
 namespace ClaudeCodeVs.Ui;
 
 /// <summary>
-/// The dockable "Claude Code" panel (built in code, no XAML): a themed header with a status pill, a
-/// toolbar (Launch / run-wild / clear / open Output), a stats card (edit decisions + token/cost), a
+/// The dockable "Claude Code" panel (built in code, no XAML): a themed header with a status pill and a
+/// right-aligned toolbar (open Output / settings), a stats card (edit decisions + token/cost), a
 /// pending-diff strip, and a curated activity feed. Colors come from VS theme brushes so it tracks
 /// dark/light automatically. Raw protocol frames stay in the Output pane; the feed shows only curated
 /// lines. Reads <see cref="BridgeStatus"/> and updates on its events (marshaled to the WPF dispatcher,
@@ -126,15 +126,23 @@ internal sealed class ClaudeToolWindowControl : UserControl
         // it in the tab/title bar, so a second copy here just duplicated the first line.
         var header = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
 
+        // The status block (pill + endpoint) on the left, the toolbar (Output, settings) right-aligned beside it.
+        var statusBlock = new StackPanel();
         var statusRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 0) };
         _dot = new Ellipse { Width = 9, Height = 9, Fill = DotIdle, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
         _statusLine = Font(new TextBlock { VerticalAlignment = VerticalAlignment.Center }, 1.0);
         statusRow.Children.Add(_dot);
         statusRow.Children.Add(_statusLine);
-        header.Children.Add(statusRow);
+        statusBlock.Children.Add(statusRow);
 
         _endpointLine = Font(new TextBlock { Opacity = 0.65, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0) }, 0.92);
-        header.Children.Add(_endpointLine);
+        statusBlock.Children.Add(_endpointLine);
+
+        var headerRow = new Grid();
+        headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        headerRow.Children.Add(statusBlock);
+        header.Children.Add(headerRow);
 
         // Subscription usage (5-hour / weekly / spend windows), relayed from the CLI's status line.
         // Collapsed until a session has reported it - API-key sessions never do.
@@ -151,16 +159,11 @@ internal sealed class ClaudeToolWindowControl : UserControl
         header.Children.Add(_usageGrid);
         Grid.SetRow(header, 0);
 
-        // ---- Row 1: toolbar ----
-        // One flat WrapPanel for all four buttons (no DockPanel right-docking): docking Clear/Output to
-        // the right pre-claims width, which clipped the Launch buttons mid-text at narrow panel widths.
-        // Wrapping keeps every button whole and reachable at any width; right-alignment wasn't worth that.
-        // Icon buttons (VS's own KnownMonikers, themed) with the old labels as tooltips: one compact row
-        // instead of two rows of wide text buttons and four checkboxes.
-        var toolbar = new WrapPanel { Margin = new Thickness(0) };
-        toolbar.Children.Add(MakeIconButton(KnownMonikers.Run, Strings.BtnLaunch, () => { _ = BridgeStatus.LaunchAction?.Invoke(); }));
-        toolbar.Children.Add(MakeIconButton(KnownMonikers.Console, Strings.BtnExternalConsole + "\n" + Strings.TipExternalConsole,
-            () => { _ = BridgeStatus.LaunchExternalAction?.Invoke(); }));
+        // ---- Toolbar: Output + settings, right-aligned in the header row ----
+        // Icon buttons (VS's own KnownMonikers, themed) with their labels as tooltips. Launching moved to
+        // the SESSIONS tab (New / External console), next to the sessions it starts.
+        // Right margin = the cards' horizontal padding, so these line up with the attach tray's buttons.
+        var toolbar = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(6, 0, 10, 0) };
         toolbar.Children.Add(MakeIconButton(KnownMonikers.Output, Strings.BtnOutput, () => { try { BridgeStatus.ShowOutputAction?.Invoke(); } catch { } }));
 
         // The four toggles live in a popup under a gear button. The checkboxes themselves (and all their
@@ -242,11 +245,11 @@ internal sealed class ClaudeToolWindowControl : UserControl
 
         foreach (var box in new[] { _autoAccept, _allowDrive, _allowCapture, _notify, _usageToggle })
             box.Margin = new Thickness(0, 3, 0, 3);
-        toolbar.Children.Add(MakeSettingsButton(toggles));
-
-        var toolbarStack = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
-        toolbarStack.Children.Add(toolbar);
-        Grid.SetRow(toolbarStack, 1);
+        var settingsButton = MakeSettingsButton(toggles);
+        settingsButton.Margin = new Thickness(0);
+        toolbar.Children.Add(settingsButton);
+        Grid.SetColumn(toolbar, 1);
+        headerRow.Children.Add(toolbar);
 
         // ---- Row 2: "extra tools didn't load" banner (collapsed unless the PULL MCP servers failed) ----
         // Surfaces the otherwise-silent gap where the IDE WebSocket connected but vs-debug/vs-semantic/
@@ -291,12 +294,34 @@ internal sealed class ClaudeToolWindowControl : UserControl
         _costRow.Children.Add(_costButton);
         _costRow.Children.Add(_costText);
 
+        // Collapsible: the header row toggles the body, so the EDITS file list can have the space.
+        var statsBody = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
+        bool statsCollapsed = PanelSettings.GetBool(PanelSettings.StatsCollapsedKey, fallback: false);
+        var statsChevron = Font(new TextBlock { Width = 14, Opacity = 0.7 }, 0.96);
+        var statsHeader = new StackPanel { Orientation = Orientation.Horizontal, Cursor = Cursors.Hand, Background = Brushes.Transparent };
+        statsHeader.Children.Add(statsChevron);
+        statsHeader.Children.Add(Font(new TextBlock { Text = Strings.StatsHeader, FontWeight = FontWeights.SemiBold }, 0.96));
+        void ApplyStatsCollapsed()
+        {
+            statsChevron.Text = statsCollapsed ? "▸" : "▾";
+            statsBody.Visibility = statsCollapsed ? Visibility.Collapsed : Visibility.Visible;
+        }
+        ApplyStatsCollapsed();
+        statsHeader.MouseLeftButtonUp += (s, e) =>
+        {
+            statsCollapsed = !statsCollapsed;
+            ApplyStatsCollapsed();
+            PanelSettings.SetBool(PanelSettings.StatsCollapsedKey, statsCollapsed);
+        };
+
         var statsStack = new StackPanel();
-        statsStack.Children.Add(_editsLine);
-        statsStack.Children.Add(_debugLine);
-        statsStack.Children.Add(_latestLine);
-        statsStack.Children.Add(_sessionLine);
-        statsStack.Children.Add(_costRow);
+        statsStack.Children.Add(statsHeader);
+        statsStack.Children.Add(statsBody);
+        statsBody.Children.Add(_editsLine);
+        statsBody.Children.Add(_debugLine);
+        statsBody.Children.Add(_latestLine);
+        statsBody.Children.Add(_sessionLine);
+        statsBody.Children.Add(_costRow);
         var statsCard = new Border
         {
             Background = Chip,
@@ -358,20 +383,34 @@ internal sealed class ClaudeToolWindowControl : UserControl
         // in its own scrolling tab instead of growing the panel's top section past the screen.
         _editsEmpty = Font(new TextBlock { Text = Strings.EditsEmpty, Opacity = 0.6, Margin = new Thickness(2, 2, 0, 2) }, 0.92);
         _editsList = new ItemsControl { Margin = new Thickness(0, 0, 0, 8) };
-        var editsStack = new StackPanel();
-        // The stats card (edit decisions, debugger use, tokens/cost) heads this tab rather than the panel's
-        // top section: it is reference material, not something to keep in view while working.
-        editsStack.Children.Add(statsCard);
-        // Which turn's edits to show: the current one, or one of the last few (BridgeStatus.EditHistory).
+        // Top to bottom: the session picker (it decides what everything below shows), the live-activity
+        // card, the stats card (edit decisions, debugger use, tokens/cost), the turn picker - all fixed -
+        // then the changed-files list, which scrolls in whatever height is left.
+        var editsHead = new StackPanel();
+        // Which session to show, once the bridge knows several (BridgeStatus.SessionIds).
+        _editsSessionButton = MakeButton("", () => ShowEditSessionPicker());
+        _editsSessionButton.HorizontalAlignment = HorizontalAlignment.Left;
+        _editsSessionButton.Margin = new Thickness(0, 0, 0, 6);
+        _editsSessionButton.ToolTip = Strings.TipEditsSession;
+        _editsSessionButton.Visibility = Visibility.Collapsed; // until a second session is known
+        editsHead.Children.Add(_editsSessionButton);
+        editsHead.Children.Add(_activityCard);
+        editsHead.Children.Add(statsCard);
+        // Which turn's edits to show: the current one, or one of the last few (BridgeStatus.EditHistoryFor).
         _editsTurnButton = MakeButton("", () => ShowTurnPicker());
         _editsTurnButton.HorizontalAlignment = HorizontalAlignment.Left;
         _editsTurnButton.Margin = new Thickness(0, 0, 0, 6);
         _editsTurnButton.ToolTip = Strings.TipEditsTurn;
         _editsTurnButton.Visibility = Visibility.Collapsed; // until RefreshEdits has a label and an earlier turn
-        editsStack.Children.Add(_editsTurnButton);
+        editsHead.Children.Add(_editsTurnButton);
+        var editsStack = new StackPanel();
         editsStack.Children.Add(_editsEmpty);
         editsStack.Children.Add(_editsList);
-        _editsCard = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = editsStack };
+        var editsPane = new DockPanel { LastChildFill = true };
+        DockPanel.SetDock(editsHead, Dock.Top);
+        editsPane.Children.Add(editsHead);
+        editsPane.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = editsStack });
+        _editsCard = editsPane;
 
         // ---- Row 7: attachments (drop/paste target + staged chips) ----
         // Screenshots can't be pasted into the CLI on Windows (open upstream gap), so the panel is the
@@ -383,23 +422,30 @@ internal sealed class ClaudeToolWindowControl : UserControl
             Opacity = 0.75,
             VerticalAlignment = VerticalAlignment.Center,
         }, 0.96);
-        // WrapPanel, not a horizontal StackPanel, for the same reason as the toolbar above: at a docked
-        // panel width the hint plus Paste/Compose/Clear overflow, and a StackPanel just runs off the edge
-        // (the card grew a horizontal scrollbar and Compose sat half outside it). Wrapping keeps each
-        // button whole and clickable at any width.
-        var attachHeader = new WrapPanel();
-        attachHeader.Children.Add(attachHint);
-        var pasteBtn = MakeButton(Strings.BtnPaste, PasteFromClipboard);
-        pasteBtn.Margin = new Thickness(6, 0, 6, 0);
-        pasteBtn.ToolTip = Strings.TipPaste;
-        attachHeader.Children.Add(pasteBtn);
-        var composeBtn = MakeButton(Strings.BtnCompose, () => ComposeAndStage(""));
-        composeBtn.Margin = new Thickness(0, 0, 6, 0);
-        composeBtn.ToolTip = Strings.TipCompose;
-        attachHeader.Children.Add(composeBtn);
-        _attachClear = MakeButton(Strings.BtnClear, Attachments.AttachmentService.Clear);
+        // The hint and the cost readout wrap in the remaining width on the left; the icon buttons stay
+        // right-aligned in their own column, so they never get pushed off the edge at a narrow width.
+        attachHint.TextWrapping = TextWrapping.Wrap;
+        var attachInfo = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+        attachInfo.Children.Add(attachHint);
+        var attachButtons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(6, 0, 0, 0) };
+        var pasteBtn = MakeIconButton(KnownMonikers.Paste, Strings.BtnPaste + "\n" + Strings.TipPaste, PasteFromClipboard);
+        var composeBtn = MakeIconButton(KnownMonikers.Edit, Strings.BtnCompose + "\n" + Strings.TipCompose, () => ComposeAndStage(""));
+        _attachClear = MakeIconButton(KnownMonikers.ClearWindowContent, Strings.TipAttachClear,Attachments.AttachmentService.Clear);
         _attachClear.Visibility = Visibility.Collapsed;
-        attachHeader.Children.Add(_attachClear);
+        // Gaps on the left, so the last visible button sits flush with the card's edge whether or not
+        // Clear is shown.
+        pasteBtn.Margin = new Thickness(0);
+        composeBtn.Margin = new Thickness(6, 0, 0, 0);
+        _attachClear.Margin = new Thickness(6, 0, 0, 0);
+        attachButtons.Children.Add(pasteBtn);
+        attachButtons.Children.Add(composeBtn);
+        attachButtons.Children.Add(_attachClear);
+        var attachHeader = new Grid();
+        attachHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        attachHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        attachHeader.Children.Add(attachInfo);
+        Grid.SetColumn(attachButtons, 1);
+        attachHeader.Children.Add(attachButtons);
         // A live "what will this cost" readout for the staged set - same estimate language as the cost row.
         _attachSummary = Font(new TextBlock
         {
@@ -409,7 +455,7 @@ internal sealed class ClaudeToolWindowControl : UserControl
             Visibility = Visibility.Collapsed,
         }, 0.96);
         _attachSummary.SetResourceReference(ForegroundProperty, VsBrushes.ToolWindowTextKey);
-        attachHeader.Children.Add(_attachSummary);
+        attachInfo.Children.Add(_attachSummary);
 
         _attachChips = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
 
@@ -449,8 +495,10 @@ internal sealed class ClaudeToolWindowControl : UserControl
         // `claude --resume <id>` / `--continue` in a new terminal. Collapsed by default: zero panel height
         // until the user wants it.
         var sessionsBar = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
-        sessionsBar.Children.Add(MakeButton(Strings.BtnSessionsNew, () => { _ = BridgeStatus.LaunchSessionAction?.Invoke(""); }));
-        sessionsBar.Children.Add(MakeButton(Strings.BtnSessionsRefresh, RefreshSessions));
+        sessionsBar.Children.Add(MakeIconButton(KnownMonikers.Run, Strings.BtnSessionsNew, () => { _ = BridgeStatus.LaunchSessionAction?.Invoke(""); }));
+        sessionsBar.Children.Add(MakeIconButton(KnownMonikers.Console, Strings.BtnExternalConsole + "\n" + Strings.TipExternalConsole,
+            () => { _ = BridgeStatus.LaunchExternalAction?.Invoke(); }));
+        sessionsBar.Children.Add(MakeIconButton(KnownMonikers.Refresh, Strings.BtnSessionsRefresh, RefreshSessions));
         // Filter by title; re-renders the last listing without touching the disk.
         _sessionsFilter = Font(new TextBox { Width = 160, Padding = new Thickness(3, 2, 3, 2), VerticalContentAlignment = VerticalAlignment.Center }, 0.96);
         _sessionsFilter.SetResourceReference(BackgroundProperty, VsBrushes.WindowKey);
@@ -557,9 +605,7 @@ internal sealed class ClaudeToolWindowControl : UserControl
         _layoutRestored = true;
 
         topStack.Children.Add(header);
-        topStack.Children.Add(toolbarStack);
         topStack.Children.Add(_toolsWarningCard);
-        topStack.Children.Add(_activityCard);
         topStack.Children.Add(_pendingCard);
         topStack.Children.Add(attachCard);
         var topScroll = new ScrollViewer
@@ -883,6 +929,11 @@ internal sealed class ClaudeToolWindowControl : UserControl
     private static System.Globalization.CultureInfo UiCulture =>
         Strings.Culture ?? System.Globalization.CultureInfo.CurrentUICulture;
 
+    /// <summary>First day of the calendar week containing <paramref name="day"/>. The first weekday comes from
+    /// the Windows regional format, not VS's display language: an English VS in Europe still starts on Monday.</summary>
+    internal static DateTime WeekStart(DateTime day, DayOfWeek firstDay)
+        => day.Date.AddDays(-(((int)day.DayOfWeek - (int)firstDay + 7) % 7));
+
     private void UpdateStatus()
     {
         RenderUsage();
@@ -949,24 +1000,25 @@ internal sealed class ClaudeToolWindowControl : UserControl
             _endpointLine.Text = string.Format(Strings.EndpointFormat, port, Workspace());
         }
 
-        // Stats card.
-        _editsLine.Text = string.Format(Strings.StatsEdits, BridgeStatus.EditsAccepted, BridgeStatus.EditsRejected);
+        // Stats card: the focused session's edit decisions and tokens (the debugger counts are all sessions').
+        var stats = BridgeStatus.StatsFor(FocusedSession());
+        _editsLine.Text = string.Format(Strings.StatsEdits, stats.EditsAccepted, stats.EditsRejected);
         _debugLine.Text = string.Format(Strings.StatsDebug, BridgeStatus.DebugInspects, BridgeStatus.DebugDrives);
 
         // Tokens are always shown; cost (an estimate) sits behind a toggle. We show the latest call
         // and the cumulative session separately, since the transcript spans the whole conversation.
-        var latest = BridgeStatus.Latest;
-        var session = BridgeStatus.Session;
-        var model = string.IsNullOrEmpty(BridgeStatus.Model) ? "" : "  ·  " + ShortModel(BridgeStatus.Model!);
+        var latest = stats.Latest;
+        var session = stats.Session;
+        var model = string.IsNullOrEmpty(stats.Model) ? "" : "  ·  " + ShortModel(stats.Model!);
         _latestLine.Text =
             string.Format(Strings.StatsLatest, Tok(latest.Input), Tok(latest.Output), Tok(latest.CacheRead));
         _sessionLine.Text =
             string.Format(Strings.StatsSession, Tok(session.Input), Tok(session.Output), Tok(session.CacheRead)) +
-            (BridgeStatus.Turns > 0 ? string.Format(Strings.StatsTurns, BridgeStatus.Turns, model) : "");
-        _latestLine.Opacity = BridgeStatus.HasUsage ? 0.9 : 0.55;
-        _sessionLine.Opacity = BridgeStatus.HasUsage ? 0.9 : 0.55;
+            (stats.Turns > 0 ? string.Format(Strings.StatsTurns, stats.Turns, model) : "");
+        _latestLine.Opacity = stats.HasUsage ? 0.9 : 0.55;
+        _sessionLine.Opacity = stats.HasUsage ? 0.9 : 0.55;
 
-        if (BridgeStatus.HasUsage)
+        if (stats.HasUsage)
         {
             _costRow.Visibility = Visibility.Visible;
             _costButton.Content = _showCost ? Strings.BtnHideCost : Strings.BtnShowCost;
@@ -1218,10 +1270,11 @@ internal sealed class ClaudeToolWindowControl : UserControl
         }
 
         var today = DateTime.Today;
+        var weekStart = WeekStart(today, System.Globalization.CultureInfo.CurrentCulture.DateTimeFormat.FirstDayOfWeek);
         string GroupOf(DateTime when) =>
             when.Date == today ? Strings.SessionsGroupToday
             : when.Date == today.AddDays(-1) ? Strings.SessionsGroupYesterday
-            : when.Date > today.AddDays(-7) ? Strings.SessionsGroupThisWeek
+            : when.Date >= weekStart ? Strings.SessionsGroupThisWeek
             : Strings.SessionsGroupEarlier;
         string? group = null;
         foreach (var s in shown)
@@ -1604,6 +1657,9 @@ internal sealed class ClaudeToolWindowControl : UserControl
         return tab;
     }
 
+    private Button _editsSessionButton = null!;
+    /// <summary>The session whose edits are shown, or null to follow the most recently active one.</summary>
+    private string? _editsSessionId;
     private Button _editsTurnButton = null!;
     /// <summary>The past turn being shown, or null for the current one. A reference, not an index: a new
     /// turn is inserted at the front of the history and would shift every index.</summary>
@@ -1611,21 +1667,47 @@ internal sealed class ClaudeToolWindowControl : UserControl
     private readonly System.Collections.Generic.HashSet<string> _collapsedFiles = new(StringComparer.OrdinalIgnoreCase);
     private bool _editsDirty;
 
+    /// <summary>
+    /// The session the EDITS list, the stats card and the activity card show: the one picked on the EDITS
+    /// tab while the bridge still knows it, else the most recently active one.
+    /// </summary>
+    private string FocusedSession(System.Collections.Generic.IReadOnlyList<string>? sessionIds = null)
+    {
+        sessionIds ??= BridgeStatus.SessionIds;
+        if (_editsSessionId != null && sessionIds.Contains(_editsSessionId)) return _editsSessionId;
+        _editsSessionId = null;
+        return sessionIds.Count > 0 ? sessionIds[0] : "";
+    }
+
+    private static string EditSessionLabel(string sessionId)
+    {
+        if (sessionId.Length == 0) return Strings.EditsSessionUnknown;
+        var title = Sessions.SessionStore.TitleFor(BridgeStatus.Workspace, sessionId)
+            ?? sessionId.Substring(0, Math.Min(8, sessionId.Length));
+        return title.Length > 40 ? title.Substring(0, 39) + "…" : title;
+    }
+
     private void RefreshEdits()
     {
-        var current = BridgeStatus.TurnEdits;
-        var history = BridgeStatus.EditHistory;
-        if (_editsTurn != null && !history.Contains(_editsTurn)) _editsTurn = null; // aged out of the history
+        var sessionIds = BridgeStatus.SessionIds;
+        var sessionId = FocusedSession(sessionIds);
+        var current = BridgeStatus.TurnEditsFor(sessionId);
+        var history = BridgeStatus.EditHistoryFor(sessionId);
+        if (_editsTurn != null && !history.Contains(_editsTurn)) _editsTurn = null; // aged out, or another session's
 
-        // The tab badge always counts the CURRENT turn's changes, whatever turn the tab is showing.
+        // The tab badge always counts the shown session's CURRENT turn, whatever turn the tab is showing.
         _tabEditsBadge.Text = current.Count.ToString();
         _tabEditsBadge.Visibility = current.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         System.Collections.Generic.IReadOnlyList<Edits.EditEntry> edits = _editsTurn == null ? current : _editsTurn.Rows;
 
-        // The turn picker is updated BEFORE the unchanged-list early return below: with no edits yet the
+        // The pickers are updated BEFORE the unchanged-list early return below: with no edits yet the
         // list never "changes", and the button used to stay a blank square with only its tooltip.
-        // It only appears once there is an earlier turn to pick.
+        // The session picker appears once a second session is known, the turn picker once there is an
+        // earlier turn to pick.
+        _editsSessionButton.Visibility = sessionIds.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        if (sessionIds.Count > 1)
+            _editsSessionButton.Content = string.Format(Strings.EditsSessionFormat, EditSessionLabel(sessionId)) + "  ▾";
         _editsTurnButton.Content = (_editsTurn == null
             ? string.Format(Strings.EditsTurnCurrentFormat, current.Count)
             : TurnLabel(_editsTurn)) + "  ▾";
@@ -1723,13 +1805,46 @@ internal sealed class ClaudeToolWindowControl : UserControl
         return string.Format(Strings.EditsTurnPastFormat, turn.Started.ToString("t", UiCulture), prompt, turn.Rows.Length);
     }
 
+    private void ShowEditSessionPicker()
+    {
+        var sessionIds = BridgeStatus.SessionIds;
+        var shown = FocusedSession(sessionIds);
+        var menu = MakeThemedMenu();
+        var follow = new MenuItem { Header = Strings.EditsSessionFollow, IsCheckable = true, IsChecked = _editsSessionId == null };
+        follow.Click += (s, e) => PickEditSession(null);
+        menu.Items.Add(follow);
+        foreach (var id in sessionIds)
+        {
+            var item = new MenuItem
+            {
+                Header = $"{EditSessionLabel(id)} ({BridgeStatus.TurnEditsFor(id).Count})",
+                IsCheckable = true,
+                IsChecked = _editsSessionId != null && id == shown,
+            };
+            item.Click += (s, e) => PickEditSession(id);
+            menu.Items.Add(item);
+        }
+        menu.PlacementTarget = _editsSessionButton;
+        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+
+    private void PickEditSession(string? sessionId)
+    {
+        _editsSessionId = sessionId;
+        _editsTurn = null;
+        _editsDirty = true;
+        UpdateStatus(); // re-renders the stats, the activity card and the list for the picked session
+    }
+
     private void ShowTurnPicker()
     {
-        var history = BridgeStatus.EditHistory;
+        var sessionId = FocusedSession();
+        var history = BridgeStatus.EditHistoryFor(sessionId);
         var menu = MakeThemedMenu();
         var currentItem = new MenuItem
         {
-            Header = string.Format(Strings.EditsTurnCurrentFormat, BridgeStatus.TurnEdits.Count),
+            Header = string.Format(Strings.EditsTurnCurrentFormat, BridgeStatus.TurnEditsFor(sessionId).Count),
             IsCheckable = true,
             IsChecked = _editsTurn == null,
         };
@@ -1855,17 +1970,21 @@ internal sealed class ClaudeToolWindowControl : UserControl
     /// </summary>
     private void RefreshActivity()
     {
-        if (!Activity.AgentActivity.HasActivity)
+        // The focused session's activity (the EDITS tab's session picker, else the most recent session).
+        var sessionIds = BridgeStatus.SessionIds;
+        var sessionId = FocusedSession(sessionIds);
+        var activity = Activity.AgentActivity.Get(sessionId);
+        if (!activity.HasActivity)
         {
             _activityCard.Visibility = Visibility.Collapsed;
             return;
         }
         _activityCard.Visibility = Visibility.Visible;
 
-        bool active = Activity.AgentActivity.TurnActive;
-        var started = Activity.AgentActivity.TurnStartedAt;
-        var ended = Activity.AgentActivity.TurnEndedAt;
-        int calls = Activity.AgentActivity.ToolCallsThisTurn;
+        bool active = activity.TurnActive;
+        var started = activity.TurnStartedAt;
+        var ended = activity.TurnEndedAt;
+        int calls = activity.ToolCallsThisTurn;
 
         _activityDot.Fill = active ? DotConnected : DotIdle;
         if (active)
@@ -1877,8 +1996,10 @@ internal sealed class ClaudeToolWindowControl : UserControl
             string took = started is DateTime s2 && ended is DateTime e2 ? "  ·  " + Duration(e2 - s2) : "";
             _activityHeader.Text = Strings.ActivityFinished + took + "  ·  " + string.Format(Strings.ActivityToolCalls, calls);
         }
+        // With several sessions, say whose turn this is.
+        if (sessionIds.Count > 1) _activityHeader.Text += "  ·  " + EditSessionLabel(sessionId);
 
-        var prompt = Activity.AgentActivity.PromptPreview;
+        var prompt = activity.PromptPreview;
         _activityPrompt.Visibility = string.IsNullOrEmpty(prompt) ? Visibility.Collapsed : Visibility.Visible;
         _activityPrompt.Text = prompt ?? "";
 
@@ -1886,7 +2007,7 @@ internal sealed class ClaudeToolWindowControl : UserControl
         _activityTools.Children.Clear();
         if (active)
         {
-            var tools = Activity.AgentActivity.ActiveTools;
+            var tools = activity.ActiveTools;
             if (tools.Count > 0)
             {
                 foreach (var t in tools)
@@ -1898,7 +2019,7 @@ internal sealed class ClaudeToolWindowControl : UserControl
             }
             else
             {
-                var last = Activity.AgentActivity.LastCompleted;
+                var last = activity.LastCompleted;
                 _activityTools.Children.Add(ToolLine(Strings.ActivityThinking,
                     last != null ? $"  ({last.Name} {last.Summary})" : "", 0.7));
             }
@@ -1911,7 +2032,7 @@ internal sealed class ClaudeToolWindowControl : UserControl
 
         // Task list (TaskCreate/TaskUpdate, or TodoWrite on older CLIs). Newer models don't get these
         // tools by default, so this block is simply absent for most sessions - not a bug.
-        var tasks = Activity.AgentActivity.Tasks;
+        var tasks = activity.Tasks;
         _activityTasks.Children.Clear();
         if (tasks.Count == 0)
         {

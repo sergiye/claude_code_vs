@@ -88,6 +88,7 @@ internal static class UsageTracker
             }
 
             Ui.BridgeStatus.SetUsage(
+                Activity.TranscriptTail.SessionIdOf(transcriptPath),
                 session: new Ui.BridgeStatus.Usage(input, output, cacheRead, cost),
                 latest: new Ui.BridgeStatus.Usage(lastIn, lastOut, lastCacheRead, lastCost),
                 turns, model);

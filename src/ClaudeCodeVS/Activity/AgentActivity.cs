@@ -11,6 +11,10 @@ namespace ClaudeCodeVs.Activity;
 /// <see cref="Ui.BridgeStatus"/>; <see cref="TranscriptTail"/> feeds it, the panel reads it on
 /// <see cref="Changed"/>.
 ///
+/// Kept PER SESSION (keyed by session id = the transcript's file name; "" when a hook sent none):
+/// several CLIs can share one bridge, and a single shared state let one session's prompt or Stop
+/// overwrite or end another's turn.
+///
 /// Turn boundaries come from the two hooks the bridge already owns: UserPromptSubmit (a prompt was sent)
 /// and Stop (Claude finished). Everything in between is read from the session transcript, which the CLI
 /// appends to as it goes - a tool_use block lands in the file before the tool runs, and its tool_result
@@ -43,98 +47,145 @@ internal static class AgentActivity
         public string Status = "pending"; // pending | in_progress | completed
     }
 
+    /// <summary>A consistent copy of one session's activity, for the panel.</summary>
+    public sealed class Snapshot
+    {
+        public bool TurnActive { get; internal set; }
+        public DateTime? TurnStartedAt { get; internal set; }
+        public DateTime? TurnEndedAt { get; internal set; }
+        /// <summary>First line of the prompt that started the current/last turn, trimmed for the card.</summary>
+        public string? PromptPreview { get; internal set; }
+        public int ToolCallsThisTurn { get; internal set; }
+        /// <summary>The most recently completed tool call, shown while nothing is in flight.</summary>
+        public ToolCall? LastCompleted { get; internal set; }
+        /// <summary>True once any turn has been seen for the session - the card stays hidden until then.</summary>
+        public bool HasActivity { get; internal set; }
+        public IReadOnlyList<ToolCall> ActiveTools { get; internal set; } = Array.Empty<ToolCall>();
+        public IReadOnlyList<TaskItem> Tasks { get; internal set; } = Array.Empty<TaskItem>();
+    }
+
     private const int MaxTasks = 40;
+    private const int MaxSessions = 8;
     private static readonly object Gate = new();
-    private static readonly Dictionary<string, ToolCall> Active = new(StringComparer.Ordinal);
-    private static readonly List<TaskItem> TaskList = new();
-    private static readonly Dictionary<string, TaskItem> PendingCreates = new(StringComparer.Ordinal); // tool_use id -> task awaiting its result
-
-    public static bool TurnActive { get; private set; }
-    public static DateTime? TurnStartedAt { get; private set; }
-    public static DateTime? TurnEndedAt { get; private set; }
-    /// <summary>First line of the prompt that started the current/last turn, trimmed for the card.</summary>
-    public static string? PromptPreview { get; private set; }
-    public static int ToolCallsThisTurn { get; private set; }
-    /// <summary>The most recently completed tool call, shown while nothing is in flight.</summary>
-    public static ToolCall? LastCompleted { get; private set; }
-    /// <summary>True once any turn has been seen this session - the card stays hidden until then.</summary>
-    public static bool HasActivity { get; private set; }
-
-    public static IReadOnlyList<ToolCall> ActiveTools
-    {
-        get { lock (Gate) return Active.Values.OrderBy(t => t.StartedAt).ToArray(); }
-    }
-
-    public static IReadOnlyList<TaskItem> Tasks
-    {
-        get { lock (Gate) return TaskList.Select(Clone).ToArray(); }
-    }
-
-    private static TaskItem Clone(TaskItem t) => new() { Id = t.Id, Subject = t.Subject, ActiveForm = t.ActiveForm, Status = t.Status };
+    private static readonly Dictionary<string, State> Sessions = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Snapshot Empty = new();
 
     /// <summary>Fired on any change; the panel marshals to its dispatcher.</summary>
     public static event Action? Changed;
 
-    // ---------------- turn boundaries (from the hooks) ----------------
-
-    public static void TurnStarted(string? promptPreview)
+    /// <summary>One session's activity, or an empty one (no activity) for a session never seen.</summary>
+    public static Snapshot Get(string? sessionId)
     {
         lock (Gate)
         {
-            TurnActive = true;
-            HasActivity = true;
-            TurnStartedAt = DateTime.Now;
-            TurnEndedAt = null;
-            ToolCallsThisTurn = 0;
-            LastCompleted = null;
-            Active.Clear();
-            PendingCreates.Clear();
-            if (!string.IsNullOrWhiteSpace(promptPreview)) PromptPreview = promptPreview!.Trim();
+            if (!Sessions.TryGetValue(sessionId ?? "", out var s)) return Empty;
+            return new Snapshot
+            {
+                TurnActive = s.TurnActive,
+                TurnStartedAt = s.TurnStartedAt,
+                TurnEndedAt = s.TurnEndedAt,
+                PromptPreview = s.PromptPreview,
+                ToolCallsThisTurn = s.ToolCallsThisTurn,
+                LastCompleted = s.LastCompleted,
+                HasActivity = s.HasActivity,
+                ActiveTools = s.Active.Values.OrderBy(t => t.StartedAt).ToArray(),
+                Tasks = s.TaskList.Select(Clone).ToArray(),
+            };
+        }
+    }
+
+    private static TaskItem Clone(TaskItem t) => new() { Id = t.Id, Subject = t.Subject, ActiveForm = t.ActiveForm, Status = t.Status };
+
+    private static State GetState(string? sessionId)
+    {
+        var key = sessionId ?? "";
+        if (!Sessions.TryGetValue(key, out var s))
+        {
+            s = new State();
+            Sessions[key] = s;
+            if (Sessions.Count > MaxSessions)
+            {
+                // Drop the session that has been quiet longest - never one that is mid-turn if avoidable.
+                var evict = Sessions.Where(kv => kv.Value != s)
+                    .OrderBy(kv => kv.Value.TurnActive).ThenBy(kv => kv.Value.LastTouched).First().Key;
+                Sessions.Remove(evict);
+            }
+        }
+        s.LastTouched = DateTime.UtcNow;
+        return s;
+    }
+
+    // ---------------- turn boundaries (from the hooks) ----------------
+
+    public static void TurnStarted(string? sessionId, string? promptPreview)
+    {
+        lock (Gate)
+        {
+            var s = GetState(sessionId);
+            s.TurnActive = true;
+            s.HasActivity = true;
+            s.TurnStartedAt = DateTime.Now;
+            s.TurnEndedAt = null;
+            s.ToolCallsThisTurn = 0;
+            s.LastCompleted = null;
+            s.Active.Clear();
+            s.PendingCreates.Clear();
+            if (!string.IsNullOrWhiteSpace(promptPreview)) s.PromptPreview = promptPreview!.Trim();
         }
         Changed?.Invoke();
     }
 
     /// <summary>A hook fired mid-turn (an edit) with no UserPromptSubmit seen first: start tracking now.</summary>
-    public static void EnsureTurn()
+    public static void EnsureTurn(string? sessionId)
     {
         bool raise = false;
         lock (Gate)
         {
-            if (!TurnActive)
+            var s = GetState(sessionId);
+            if (!s.TurnActive)
             {
-                TurnActive = true;
-                HasActivity = true;
-                TurnStartedAt = DateTime.Now;
-                TurnEndedAt = null;
-                ToolCallsThisTurn = 0;
+                s.TurnActive = true;
+                s.HasActivity = true;
+                s.TurnStartedAt = DateTime.Now;
+                s.TurnEndedAt = null;
+                s.ToolCallsThisTurn = 0;
                 raise = true;
             }
         }
         if (raise) Changed?.Invoke();
     }
 
-    public static void TurnEnded()
+    public static void TurnEnded(string? sessionId)
     {
         lock (Gate)
         {
-            if (!TurnActive) return;
-            TurnActive = false;
-            TurnEndedAt = DateTime.Now;
-            Active.Clear();
+            if (!Sessions.TryGetValue(sessionId ?? "", out var s) || !s.TurnActive) return;
+            s.TurnActive = false;
+            s.TurnEndedAt = DateTime.Now;
+            s.Active.Clear();
         }
         Changed?.Invoke();
     }
 
-    /// <summary>The CLI went away: nothing is running and the task list belonged to that session.</summary>
-    public static void SessionEnded()
+    /// <summary>
+    /// A CLI went away: nothing of it is running and the task list belonged to it. With no session id
+    /// (the last CLI disconnected) every session ends.
+    /// </summary>
+    public static void SessionEnded(string? sessionId = null)
     {
         lock (Gate)
         {
-            TurnActive = false;
-            TurnEndedAt ??= DateTime.Now;
-            Active.Clear();
-            TaskList.Clear();
-            PendingCreates.Clear();
+            var states = sessionId == null
+                ? Sessions.Values.ToList()
+                : Sessions.TryGetValue(sessionId, out var one) ? new List<State> { one } : new List<State>();
+            foreach (var s in states)
+            {
+                s.TurnActive = false;
+                s.TurnEndedAt ??= DateTime.Now;
+                s.Active.Clear();
+                s.TaskList.Clear();
+                s.PendingCreates.Clear();
+            }
         }
         Changed?.Invoke();
     }
@@ -142,114 +193,136 @@ internal static class AgentActivity
     // ---------------- transcript events (from TranscriptTail) ----------------
 
     /// <summary>A tool_use block landed in the transcript: the call is starting (or awaiting permission).</summary>
-    public static void ToolStarted(string id, string rawName, JObject? input)
+    public static void ToolStarted(string? sessionId, string id, string rawName, JObject? input)
     {
         var name = ShortName(rawName);
         lock (Gate)
         {
             // Only the hooks open a turn. A tool_use that lands after Stop (the tail's final drain read)
             // must not resurrect a finished turn into a "Working" that never ends.
-            if (!TurnActive) return;
-            Active[id] = new ToolCall(id, name, Summarize(name, input), DateTime.Now);
-            ToolCallsThisTurn++;
-            ApplyTaskToolInput(id, rawName, input);
+            if (!Sessions.TryGetValue(sessionId ?? "", out var s) || !s.TurnActive) return;
+            s.Active[id] = new ToolCall(id, name, Summarize(name, input), DateTime.Now);
+            s.ToolCallsThisTurn++;
+            s.ApplyTaskToolInput(id, rawName, input);
         }
         Changed?.Invoke();
     }
 
     /// <summary>Its tool_result landed: the call finished.</summary>
-    public static void ToolFinished(string id, JToken? toolUseResult, string? resultText)
+    public static void ToolFinished(string? sessionId, string id, JToken? toolUseResult, string? resultText)
     {
         lock (Gate)
         {
-            if (Active.TryGetValue(id, out var call))
+            if (!Sessions.TryGetValue(sessionId ?? "", out var s)) return;
+            if (s.Active.TryGetValue(id, out var call))
             {
-                Active.Remove(id);
-                LastCompleted = call;
+                s.Active.Remove(id);
+                s.LastCompleted = call;
             }
-            CompleteTaskCreate(id, toolUseResult, resultText);
+            s.CompleteTaskCreate(id, toolUseResult, resultText);
         }
         Changed?.Invoke();
     }
 
-    // ---------------- task list ----------------
-
-    private static void ApplyTaskToolInput(string toolUseId, string rawName, JObject? input)
+    /// <summary>Test hook: forget every session.</summary>
+    internal static void Reset()
     {
-        if (input == null) return;
-        switch (rawName)
-        {
-            case "TodoWrite":
-                // The legacy tool replaces the whole list every call.
-                if (input["todos"] is not JArray todos) return;
-                TaskList.Clear();
-                int i = 0;
-                foreach (var t in todos.OfType<JObject>())
-                {
-                    if (TaskList.Count >= MaxTasks) break;
-                    TaskList.Add(new TaskItem
-                    {
-                        Id = (i++).ToString(),
-                        Subject = (string?)t["content"] ?? "",
-                        ActiveForm = (string?)t["activeForm"],
-                        Status = NormalizeStatus((string?)t["status"]),
-                    });
-                }
-                break;
-
-            case "TaskCreate":
-            {
-                // The id is assigned by the tool and only appears in its RESULT; park the item until then.
-                var item = new TaskItem
-                {
-                    Subject = (string?)input["subject"] ?? "",
-                    ActiveForm = (string?)input["activeForm"] ?? (string?)input["active_form"],
-                    Status = "pending",
-                };
-                if (item.Subject.Length > 0) PendingCreates[toolUseId] = item;
-                break;
-            }
-
-            case "TaskUpdate":
-            {
-                // The model sometimes emits close-but-wrong key names; the CLI repairs them before
-                // execution, but the transcript carries what the model wrote.
-                var id = (string?)input["taskId"] ?? (string?)input["id"] ?? (string?)input["task_id"];
-                if (string.IsNullOrEmpty(id)) return;
-                var task = TaskList.FirstOrDefault(t => t.Id == id);
-                var status = (string?)input["status"];
-                if (string.Equals(status, "deleted", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (task != null) TaskList.Remove(task);
-                    return;
-                }
-                if (task == null) return; // an update to a task we never saw created
-                if (!string.IsNullOrEmpty(status)) task.Status = NormalizeStatus(status);
-                var active = (string?)input["activeForm"] ?? (string?)input["active_form"];
-                if (!string.IsNullOrEmpty(active)) task.ActiveForm = active;
-                var subject = (string?)input["subject"];
-                if (!string.IsNullOrEmpty(subject)) task.Subject = subject!;
-                break;
-            }
-        }
+        lock (Gate) Sessions.Clear();
     }
 
-    private static void CompleteTaskCreate(string toolUseId, JToken? toolUseResult, string? resultText)
+    private sealed class State
     {
-        if (!PendingCreates.TryGetValue(toolUseId, out var item)) return;
-        PendingCreates.Remove(toolUseId);
+        public readonly Dictionary<string, ToolCall> Active = new(StringComparer.Ordinal);
+        public readonly List<TaskItem> TaskList = new();
+        public readonly Dictionary<string, TaskItem> PendingCreates = new(StringComparer.Ordinal); // tool_use id -> task awaiting its result
+        public bool TurnActive;
+        public DateTime? TurnStartedAt;
+        public DateTime? TurnEndedAt;
+        public string? PromptPreview;
+        public int ToolCallsThisTurn;
+        public ToolCall? LastCompleted;
+        public bool HasActivity;
+        public DateTime LastTouched;
 
-        // The structured result carries {task:{id,...}}; fall back to "#<n>" in the text, else a
-        // synthetic id (the item still renders, but later TaskUpdates for it won't match).
-        string? id = (string?)toolUseResult?["task"]?["id"] ?? (string?)toolUseResult?["id"];
-        if (string.IsNullOrEmpty(id) && resultText != null)
+        // ---------------- task list ----------------
+
+        public void ApplyTaskToolInput(string toolUseId, string rawName, JObject? input)
         {
-            var m = System.Text.RegularExpressions.Regex.Match(resultText, @"#(\d+)");
-            if (m.Success) id = m.Groups[1].Value;
+            if (input == null) return;
+            switch (rawName)
+            {
+                case "TodoWrite":
+                    // The legacy tool replaces the whole list every call.
+                    if (input["todos"] is not JArray todos) return;
+                    TaskList.Clear();
+                    int i = 0;
+                    foreach (var t in todos.OfType<JObject>())
+                    {
+                        if (TaskList.Count >= MaxTasks) break;
+                        TaskList.Add(new TaskItem
+                        {
+                            Id = (i++).ToString(),
+                            Subject = (string?)t["content"] ?? "",
+                            ActiveForm = (string?)t["activeForm"],
+                            Status = NormalizeStatus((string?)t["status"]),
+                        });
+                    }
+                    break;
+
+                case "TaskCreate":
+                {
+                    // The id is assigned by the tool and only appears in its RESULT; park the item until then.
+                    var item = new TaskItem
+                    {
+                        Subject = (string?)input["subject"] ?? "",
+                        ActiveForm = (string?)input["activeForm"] ?? (string?)input["active_form"],
+                        Status = "pending",
+                    };
+                    if (item.Subject.Length > 0) PendingCreates[toolUseId] = item;
+                    break;
+                }
+
+                case "TaskUpdate":
+                {
+                    // The model sometimes emits close-but-wrong key names; the CLI repairs them before
+                    // execution, but the transcript carries what the model wrote.
+                    var id = (string?)input["taskId"] ?? (string?)input["id"] ?? (string?)input["task_id"];
+                    if (string.IsNullOrEmpty(id)) return;
+                    var task = TaskList.FirstOrDefault(t => t.Id == id);
+                    var status = (string?)input["status"];
+                    if (string.Equals(status, "deleted", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (task != null) TaskList.Remove(task);
+                        return;
+                    }
+                    if (task == null) return; // an update to a task we never saw created
+                    if (!string.IsNullOrEmpty(status)) task.Status = NormalizeStatus(status);
+                    var active = (string?)input["activeForm"] ?? (string?)input["active_form"];
+                    if (!string.IsNullOrEmpty(active)) task.ActiveForm = active;
+                    var subject = (string?)input["subject"];
+                    if (!string.IsNullOrEmpty(subject)) task.Subject = subject!;
+                    break;
+                }
+            }
         }
-        item.Id = string.IsNullOrEmpty(id) ? "?" + toolUseId : id!;
-        if (TaskList.Count >= MaxTasks) TaskList.RemoveAt(0);
-        TaskList.Add(item);
+
+        public void CompleteTaskCreate(string toolUseId, JToken? toolUseResult, string? resultText)
+        {
+            if (!PendingCreates.TryGetValue(toolUseId, out var item)) return;
+            PendingCreates.Remove(toolUseId);
+
+            // The structured result carries {task:{id,...}}; fall back to "#<n>" in the text, else a
+            // synthetic id (the item still renders, but later TaskUpdates for it won't match).
+            string? id = (string?)toolUseResult?["task"]?["id"] ?? (string?)toolUseResult?["id"];
+            if (string.IsNullOrEmpty(id) && resultText != null)
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(resultText, @"#(\d+)");
+                if (m.Success) id = m.Groups[1].Value;
+            }
+            item.Id = string.IsNullOrEmpty(id) ? "?" + toolUseId : id!;
+            if (TaskList.Count >= MaxTasks) TaskList.RemoveAt(0);
+            TaskList.Add(item);
+        }
     }
 
     private static string NormalizeStatus(string? s) => s switch

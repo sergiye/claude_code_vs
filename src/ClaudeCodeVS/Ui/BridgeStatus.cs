@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using ClaudeCodeVs.Protocol;
 
@@ -43,10 +44,8 @@ internal static class BridgeStatus
     /// </summary>
     public static bool ToolsWarning { get; private set; }
 
-    public static int EditsAccepted { get; private set; }
-    public static int EditsRejected { get; private set; }
-
-    /// <summary>Session-level debugger attribution: how often Claude inspected runtime state vs. drove execution.</summary>
+    /// <summary>Debugger attribution across ALL sessions: the vs-debug MCP shim does not say which session
+    /// called, so unlike the edit decisions and token counts these cannot be split per session.</summary>
     public static int DebugInspects { get; private set; } // vs_debug_state / evaluate / expand / threads / …
     public static int DebugDrives { get; private set; }   // continue / step / breakpoints / start-stop / …
 
@@ -61,18 +60,43 @@ internal static class BridgeStatus
         public double CostUsd { get; }
     }
 
-    // Usage parsed from the CLI transcript on each edit/turn. Cost is an estimate.
-    public static bool HasUsage { get; private set; }
-    public static Usage Session { get; private set; } // cumulative across the whole conversation transcript
-    public static Usage Latest { get; private set; }  // the most recent assistant API call
-    public static int Turns { get; private set; }
-    public static string? Model { get; private set; }
-
-    public static void SetUsage(Usage session, Usage latest, int turns, string? model)
+    /// <summary>One session's statistics for the stats card: edit decisions and transcript usage.</summary>
+    public sealed class SessionStats
     {
-        Session = session; Latest = latest; Turns = turns; Model = model;
-        HasUsage = true;
+        public int EditsAccepted { get; internal set; }
+        public int EditsRejected { get; internal set; }
+        // Usage parsed from the CLI transcript on each edit/turn. Cost is an estimate.
+        public bool HasUsage { get; internal set; }
+        public Usage Session { get; internal set; } // cumulative across the whole conversation transcript
+        public Usage Latest { get; internal set; }  // the most recent assistant API call
+        public int Turns { get; internal set; }
+        public string? Model { get; internal set; }
+    }
+
+    public static void SetUsage(string? sessionId, Usage session, Usage latest, int turns, string? model)
+    {
+        lock (Gate)
+        {
+            var s = GetSession(sessionId ?? "", touch: false);
+            s.Stats.Session = session; s.Stats.Latest = latest; s.Stats.Turns = turns; s.Stats.Model = model;
+            s.Stats.HasUsage = true;
+        }
         Changed?.Invoke();
+    }
+
+    /// <summary>A copy of one session's statistics (all zero for a session never seen).</summary>
+    public static SessionStats StatsFor(string? sessionId)
+    {
+        lock (Gate)
+        {
+            if (!SessionStates.TryGetValue(sessionId ?? "", out var s)) return new SessionStats();
+            var x = s.Stats;
+            return new SessionStats
+            {
+                EditsAccepted = x.EditsAccepted, EditsRejected = x.EditsRejected, HasUsage = x.HasUsage,
+                Session = x.Session, Latest = x.Latest, Turns = x.Turns, Model = x.Model,
+            };
+        }
     }
 
     /// <summary>
@@ -222,7 +246,11 @@ internal static class BridgeStatus
         if (UsageStatusLine == value) return;
         UsageStatusLine = value;
         PanelSettings.SetBool(PanelSettings.UsageStatusLineKey, value);
-        if (!value) { Limits = null; CurrentModel = null; } // stale the moment nothing refreshes them
+        if (!value) // stale the moment nothing refreshes them
+        {
+            Limits = null;
+            lock (Gate) { ModelsBySession.Clear(); _lastReportedModel = null; }
+        }
         Changed?.Invoke();
     }
 
@@ -281,13 +309,45 @@ internal static class BridgeStatus
         Changed?.Invoke();
     }
 
-    /// <summary>The model/effort an owned session's status line last reported, or null.</summary>
-    public static SessionModel? CurrentModel { get; private set; }
+    // The status line of EVERY running session reports its model, so the header can't just show the last
+    // report: it shows the model of the session whose chat window was activated last, else the last report.
+    private static readonly Dictionary<string, SessionModel> ModelsBySession = new(StringComparer.OrdinalIgnoreCase);
+    private static SessionModel? _lastReportedModel;
 
-    public static void SetModel(SessionModel model)
+    /// <summary>The session whose terminal window was activated most recently, or null when unknown.</summary>
+    public static string? ChatSessionId { get; private set; }
+
+    /// <summary>The model/effort for the header: the chat session's, else the last one any session reported.</summary>
+    public static SessionModel? CurrentModel
     {
-        if (CurrentModel != null && CurrentModel.Equals(model)) return; // the status line repeats it on every refresh
-        CurrentModel = model;
+        get
+        {
+            lock (Gate)
+                return ChatSessionId != null && ModelsBySession.TryGetValue(ChatSessionId, out var m) ? m : _lastReportedModel;
+        }
+    }
+
+    public static void SetModel(string? sessionId, SessionModel model)
+    {
+        lock (Gate)
+        {
+            var before = CurrentModel;
+            ModelsBySession[sessionId ?? ""] = model;
+            _lastReportedModel = model;
+            if (before != null && before.Equals(CurrentModel)) return; // the status line repeats it on every refresh
+        }
+        Changed?.Invoke();
+    }
+
+    /// <summary>The user switched to <paramref name="sessionId"/>'s terminal window.</summary>
+    public static void SetChatSession(string sessionId)
+    {
+        lock (Gate)
+        {
+            if (ChatSessionId == sessionId) return;
+            ChatSessionId = sessionId;
+            GetSession(sessionId); // it becomes the most recent session, so "follow" shows it too
+        }
         Changed?.Invoke();
     }
 
@@ -353,9 +413,13 @@ internal static class BridgeStatus
     }
 
     /// <summary>Record an edit decision for the stats strip.</summary>
-    public static void RecordDecision(bool accepted)
+    public static void RecordDecision(bool accepted, string? sessionId = null)
     {
-        if (accepted) EditsAccepted++; else EditsRejected++;
+        lock (Gate)
+        {
+            var s = GetSession(sessionId ?? "");
+            if (accepted) s.Stats.EditsAccepted++; else s.Stats.EditsRejected++;
+        }
         Changed?.Invoke();
     }
 
@@ -367,9 +431,15 @@ internal static class BridgeStatus
 
     // ---------------- Edits this turn (issue #44) ----------------
 
+    // Turns and stats are tracked PER SESSION: several CLIs can be connected to one bridge, and a single
+    // shared list let one session's prompt end another's turn and mixed their edits. Keyed by session id
+    // (the transcript's file name); "" collects whatever arrived from a hook that sent no transcript path.
+
     private const int MaxTurnEdits = 60;
-    private static readonly List<Edits.EditEntry> TurnEditList = new();
-    private static bool _editsStale; // a new turn began; the list still shows the last one until it edits
+    private const int MaxTurnHistory = 10;
+    private const int MaxSessions = 8;
+    private static readonly Dictionary<string, SessionState> SessionStates = new(StringComparer.OrdinalIgnoreCase);
+    private static long _activitySequence;
 
     /// <summary>One earlier turn's edits, for the EDITS tab's turn picker.</summary>
     public sealed class EditTurn
@@ -380,59 +450,110 @@ internal static class BridgeStatus
         public Edits.EditEntry[] Rows { get; }
     }
 
-    private const int MaxTurnHistory = 10;
-    private static readonly List<EditTurn> TurnHistory = new(); // newest first
-    private static DateTime _turnStarted = DateTime.Now;
-    private static string? _turnPrompt;
-
-    /// <summary>The last few finished turns that made edits, newest first.</summary>
-    public static IReadOnlyList<EditTurn> EditHistory
+    private sealed class SessionState
     {
-        get { lock (Gate) return TurnHistory.ToArray(); }
-    }
-
-    /// <summary>When the current turn's first edit landed (its turn start, when known), and its prompt.</summary>
-    public static (DateTime Started, string? Prompt) CurrentEditTurn
-    {
-        get { lock (Gate) return (_turnStarted, _turnPrompt); }
-    }
-
-    /// <summary>Jump targets for the changes Claude made in the current turn, newest last.</summary>
-    public static IReadOnlyList<Edits.EditEntry> TurnEdits
-    {
-        get { lock (Gate) return TurnEditList.ToArray(); }
+        public readonly SessionStats Stats = new();
+        public readonly List<Edits.EditEntry> Current = new();
+        public readonly List<EditTurn> History = new(); // newest first
+        public bool Stale; // a new turn began; the list still shows the last one until it edits
+        public DateTime TurnStarted = DateTime.Now;
+        public string? TurnPrompt;
+        public DateTime? NextTurnStarted; // from the prompt hook, applied by the new turn's first edit
+        public string? NextTurnPrompt;
+        public long LastActivity;
+        public bool HasEdits => Current.Count > 0 || History.Count > 0;
+        public bool HasData => HasEdits || Stats.HasUsage || Stats.EditsAccepted + Stats.EditsRejected > 0;
     }
 
     /// <summary>
-    /// Append the rows for one applied edit. If a new turn has started since the last edit, the previous
-    /// turn's rows are replaced rather than appended to - deliberately done HERE and not at prompt-submit,
-    /// so the list survives while you are typing the next message, which is exactly when you might still
-    /// be reading it.
+    /// Sessions seen by this bridge (a prompt, an edit or a finished turn), the most recently active first.
+    /// The panel's session picker lists these.
     /// </summary>
-    public static void RecordEdits(IReadOnlyList<Edits.EditEntry> rows)
+    public static IReadOnlyList<string> SessionIds
+    {
+        get
+        {
+            lock (Gate)
+                return SessionStates.OrderByDescending(kv => kv.Value.LastActivity).Select(kv => kv.Key).ToArray();
+        }
+    }
+
+    /// <summary>A prompt, edit or turn end of <paramref name="sessionId"/>: it becomes the most recent session.</summary>
+    public static void TouchSession(string? sessionId)
+    {
+        lock (Gate) GetSession(sessionId ?? "");
+        Changed?.Invoke();
+    }
+
+    /// <summary>The last few finished turns of a session that made edits, newest first.</summary>
+    public static IReadOnlyList<EditTurn> EditHistoryFor(string sessionId)
+    {
+        lock (Gate) return SessionStates.TryGetValue(sessionId, out var s) ? s.History.ToArray() : Array.Empty<EditTurn>();
+    }
+
+    /// <summary>Jump targets for the changes a session made in its current turn, newest last.</summary>
+    public static IReadOnlyList<Edits.EditEntry> TurnEditsFor(string sessionId)
+    {
+        lock (Gate) return SessionStates.TryGetValue(sessionId, out var s) ? s.Current.ToArray() : Array.Empty<Edits.EditEntry>();
+    }
+
+    /// <summary>Caller holds <see cref="Gate"/>. <paramref name="touch"/> makes it the most recent session.</summary>
+    private static SessionState GetSession(string sessionId, bool touch = true)
+    {
+        if (!SessionStates.TryGetValue(sessionId, out var session))
+        {
+            session = new SessionState();
+            SessionStates[sessionId] = session;
+            touch = true;
+        }
+        if (touch) session.LastActivity = ++_activitySequence;
+        if (SessionStates.Count > MaxSessions)
+        {
+            // Sessions with nothing to show go first, then the least recently active.
+            var evict = SessionStates.Where(kv => kv.Value != session)
+                .OrderBy(kv => kv.Value.HasData).ThenBy(kv => kv.Value.LastActivity).First().Key;
+            SessionStates.Remove(evict);
+        }
+        return session;
+    }
+
+    /// <summary>
+    /// Append the rows for one applied edit. If a new turn has started since the session's last edit, the
+    /// previous turn's rows are replaced rather than appended to - deliberately done HERE and not at
+    /// prompt-submit, so the list survives while you are typing the next message, which is exactly when
+    /// you might still be reading it.
+    /// </summary>
+    public static void RecordEdits(IReadOnlyList<Edits.EditEntry> rows, string? sessionId = null)
     {
         if (rows is null || rows.Count == 0) return;
         lock (Gate)
         {
-            if (_editsStale)
+            var session = GetSession(sessionId ?? "");
+            if (session.Stale)
             {
                 // The finished turn moves into the history the EDITS tab's turn picker offers.
-                if (TurnEditList.Count > 0)
+                if (session.Current.Count > 0)
                 {
-                    TurnHistory.Insert(0, new EditTurn(_turnStarted, _turnPrompt, TurnEditList.ToArray()));
-                    if (TurnHistory.Count > MaxTurnHistory) TurnHistory.RemoveAt(TurnHistory.Count - 1);
+                    session.History.Insert(0, new EditTurn(session.TurnStarted, session.TurnPrompt, session.Current.ToArray()));
+                    if (session.History.Count > MaxTurnHistory) session.History.RemoveAt(session.History.Count - 1);
                 }
-                TurnEditList.Clear();
-                _editsStale = false;
+                session.Current.Clear();
+                session.Stale = false;
             }
-            if (TurnEditList.Count == 0)
+            if (session.Current.Count == 0)
             {
-                _turnStarted = Activity.AgentActivity.TurnStartedAt ?? DateTime.Now;
-                _turnPrompt = Activity.AgentActivity.PromptPreview;
+                // The prompt hook's own values belong to THIS session; the session's activity card is a
+                // fallback for hook scripts that predate them.
+                var activity = Activity.AgentActivity.Get(sessionId ?? "");
+                session.TurnStarted = session.NextTurnStarted ?? activity.TurnStartedAt ?? DateTime.Now;
+                session.TurnPrompt = session.NextTurnStarted != null ? session.NextTurnPrompt : activity.PromptPreview;
+                session.NextTurnStarted = null;
+                session.NextTurnPrompt = null;
             }
-            TurnEditList.AddRange(rows);
-            if (TurnEditList.Count > MaxTurnEdits)
-                TurnEditList.RemoveRange(0, TurnEditList.Count - MaxTurnEdits);
+            foreach (var row in rows) row.Sequence = session.LastActivity;
+            session.Current.AddRange(rows);
+            if (session.Current.Count > MaxTurnEdits)
+                session.Current.RemoveRange(0, session.Current.Count - MaxTurnEdits);
             EnforceSnapshotBudget();
         }
         Changed?.Invoke();
@@ -445,20 +566,18 @@ internal static class BridgeStatus
     /// <summary>
     /// Keep the newest snapshots within <see cref="SnapshotBudgetBytes"/> and drop the rest. Each edit keeps
     /// its file's full before/after text, so a big file edited many times across the remembered turns could
-    /// otherwise hold hundreds of MB. Walks newest -> oldest (current turn from its end, then the history);
-    /// a dropped snapshot just disables that row's "Show diff". Caller holds <see cref="Gate"/>.
+    /// otherwise hold hundreds of MB. Walks newest -> oldest across all sessions; a dropped snapshot just
+    /// disables that row's "Show diff". Caller holds <see cref="Gate"/>.
     /// </summary>
     private static void EnforceSnapshotBudget()
     {
         long used = 0;
         var counted = new HashSet<Edits.EditSnapshot>();
-        IEnumerable<Edits.EditEntry> NewestFirst()
-        {
-            for (int i = TurnEditList.Count - 1; i >= 0; i--) yield return TurnEditList[i];
-            foreach (var turn in TurnHistory)
-                for (int i = turn.Rows.Length - 1; i >= 0; i--) yield return turn.Rows[i];
-        }
-        foreach (var row in NewestFirst())
+        var newestFirst = SessionStates.Values
+            .SelectMany(s => s.Current.Concat(s.History.SelectMany(t => t.Rows)).Select((row, i) => (row, i)))
+            .OrderByDescending(x => x.row.Sequence).ThenByDescending(x => x.i)
+            .Select(x => x.row).ToList();
+        foreach (var row in newestFirst)
         {
             if (row.Snapshot is not { } snapshot) continue;
             if (counted.Contains(snapshot)) continue; // rows of one edit share it
@@ -474,17 +593,29 @@ internal static class BridgeStatus
             }
         }
         // Rows that shared a dropped snapshot but were visited before the drop decision still point at it.
-        foreach (var row in NewestFirst())
+        foreach (var row in newestFirst)
             if (row.Snapshot != null && !counted.Contains(row.Snapshot)) row.Snapshot = null;
     }
 
-    /// <summary>A new turn began (UserPromptSubmit). The next edit replaces the list; until then it stands.</summary>
-    public static void MarkTurnStale()
+    /// <summary>
+    /// A session began a new turn (UserPromptSubmit). Its next edit replaces its list; until then it stands.
+    /// Without a session id (a hook script that sends no transcript path) every session's turn ends, which
+    /// is what the single shared list used to do.
+    /// </summary>
+    public static void MarkTurnStale(string? sessionId = null, string? prompt = null)
     {
         lock (Gate)
         {
-            if (TurnEditList.Count == 0 || _editsStale) return;
-            _editsStale = true;
+            if (sessionId == null)
+            {
+                foreach (var s in SessionStates.Values)
+                    if (s.Current.Count > 0) s.Stale = true;
+                return;
+            }
+            var session = GetSession(sessionId);
+            if (session.Current.Count > 0) session.Stale = true;
+            session.NextTurnStarted = DateTime.Now;
+            session.NextTurnPrompt = prompt;
         }
     }
 
@@ -492,9 +623,8 @@ internal static class BridgeStatus
     {
         lock (Gate)
         {
-            if (TurnEditList.Count == 0) return;
-            TurnEditList.Clear();
-            _editsStale = false;
+            if (SessionStates.Count == 0) return;
+            SessionStates.Clear();
         }
         Changed?.Invoke();
     }

@@ -60,13 +60,11 @@ Only edits Claude makes through its editing tools appear. If it changes a file b
 
 ## Claude in the IDE's own terminal
 
-**Launch Claude Code** opens `claude` inside Visual Studio's own docked **Terminal** tool window - the same terminal group as Developer PowerShell - instead of a separate `cmd.exe` console floating over your desktop. It docks, splits, and tabs like any other VS terminal, and it is already connected to the IDE (no `/ide` needed).
+**New session** (the ▶ button on the panel's **SESSIONS** tab, or **Tools > Launch Claude Code**) opens `claude` inside Visual Studio's own docked **Terminal** tool window - the same terminal group as Developer PowerShell - instead of a separate `cmd.exe` console floating over your desktop. It docks, splits, and tabs like any other VS terminal, and it is already connected to the IDE (no `/ide` needed).
 
 ![Claude Code running inside Visual Studio's docked Terminal tool window, in a tab group alongside Developer PowerShell](images/integrated-terminal.png)
 
-Prefer a standalone window? The **External console** button next to Launch starts `claude` in the old separate console instead - useful for a second monitor, or because the docked tab lives and dies with Visual Studio while an external console keeps running after you close the IDE.
-
-![The panel toolbar with the Launch Claude Code and External console buttons side by side](images/local-external-button.png)
+Prefer a standalone window? The **External console** button next to New session starts `claude` in the old separate console instead - useful for a second monitor, or because the docked tab lives and dies with Visual Studio while an external console keeps running after you close the IDE.
 
 ### How it works
 
@@ -76,8 +74,8 @@ The launch registers a temporary "Claude Code" terminal profile to carry the com
 
 ### Known quirks
 
-- **After a VS restart, the old Claude Code tab comes back as Developer PowerShell.** Visual Studio restores terminal tabs across restarts, but always with the default shell - there is no API to opt a tab out, and replaying `claude` would be wrong anyway (the old session's bridge port is stale). Close the leftover tab and click **Launch Claude Code** again.
-- **Each click of Launch opens a new tab** (or a new external console), the same as launching twice always has. Each is a separate `claude` session talking to the same bridge.
+- **After a VS restart, the old Claude Code tab comes back as Developer PowerShell.** Visual Studio restores terminal tabs across restarts, but always with the default shell - there is no API to opt a tab out, and replaying `claude` would be wrong anyway (the old session's bridge port is stale). Close the leftover tab and click **New session** again.
+- **Each click of New session opens a new tab** (or a new external console), the same as launching twice always has. Each is a separate `claude` session talking to the same bridge.
 - **Closing VS closes the docked `claude`.** That is the nature of a docked tab. If you want a session that outlives the IDE, use **External console**.
 
 ## Notifications
@@ -152,9 +150,9 @@ The editor flyout points Claude at the file you're *in*. **Add to Chat** on the 
 
 ## Troubleshooting
 
-- **Clicking Launch again does nothing:** by design - a session is already connected (or one is still starting), and the activity feed says which. One docked session per VS window is the model the panel is built around: its status, stats and toggles describe *the* session. Want a second one anyway? **External console** always launches, and `/ide` from any terminal connects it.
+- **Tools > Launch Claude Code does nothing:** by design - a session is already connected (or one is still starting), and the activity feed says which. Want a second one anyway? **New session** on the SESSIONS tab and **External console** always launch, and `/ide` from any terminal connects it.
 - **`claude` opened in a separate console window instead of the docked terminal:** the native path failed or timed out and fell back - the reason is logged in **Output > Claude Code** (look for "Native VS terminal"). Everything still works; the fallback is by design.
-- **The Claude Code terminal tab turned into Developer PowerShell after restarting VS:** expected - see [Known quirks](#known-quirks). Close it and Launch again.
+- **The Claude Code terminal tab turned into Developer PowerShell after restarting VS:** expected - see [Known quirks](#known-quirks). Close it and click **New session** again.
 - **An attachment chip didn't show up in the CLI's input box:** the CLI drops the reference if it arrived mid-turn or while its agents view was focused. Click the chip to send it again; chips staged before Claude connects send themselves on connect.
 - **The `@` reference appeared in the CLI's input box, but Enter doesn't send it:** you're in one of the two cases that don't auto-focus (see [Where focus goes](#where-focus-goes-by-design)): a raw paste/drop into the panel (deliberate - batch staging), or a `/ide`-connected terminal the extension didn't launch (no handle to focus). Click any chip to re-mention *and* get the terminal focused, or click the terminal's input line. Corollary: an `@` reference in the input box always came from the panel - pasting an image straight into the terminal does nothing at all (see below).
 - **Pasting a screenshot into the terminal does nothing:** expected, and not something this extension can fix - Windows terminals hand the CLI a character stream, never the clipboard's bitmap ([upstream #26679](https://github.com/anthropics/claude-code/issues/26679)). Shift+Insert and right-click paste are terminal-level and text-only, so they don't help either. Paste into the panel instead.

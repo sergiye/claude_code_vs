@@ -22,6 +22,7 @@ internal static class PanelSettings
     public const string FeedWarningsOnlyKey = "ActivityWarningsOnly";
     public const string SelectedTabKey = "SelectedTab";
     public const string TopHeightKey = "TopSectionHeight"; // "" = automatic
+    public const string StatsCollapsedKey = "EditsStatsCollapsed";
 
     public static string GetString(string key, string fallback)
     {

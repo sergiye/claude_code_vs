@@ -29,8 +29,7 @@ internal sealed class BridgeHost : IDisposable
     private VsOutputLog? _log;
     private Lockfile? _lockfile;
     private IdeWebSocketServer? _server;
-    private WorkspaceWatcher? _watcher;
-    private Debugging.DebuggerDriver? _driver; // Phase 3: drives the debugger (continue/step/breakpoints)
+    private WorkspaceWatcher? _watcher;    private Debugging.DebuggerDriver? _driver; // Phase 3: drives the debugger (continue/step/breakpoints)
     private Debugging.DataBreakpointBridge? _dataBpBridge; // managed data breakpoints (Concord component bridge)
 
     // When the last guarded (docked) launch was fired. HasConnections only flips once the CLI's WebSocket
@@ -180,14 +179,24 @@ internal sealed class BridgeHost : IDisposable
             if (id != null) Sessions.SessionWindows.Observe(id, cliPid);
         };
         _server.CliConnected = pid => Sessions.SessionWindows.CliConnected(pid);
-        _server.CliDisconnected = pid => Sessions.SessionWindows.CliDisconnected(pid);
+        _server.CliDisconnected = pid =>
+        {
+            // That CLI's session stops running even while other CLIs stay connected.
+            if (Sessions.SessionWindows.SessionOfCli(pid) is { } sessionId)
+            {
+                Activity.TranscriptTail.Abort(sessionId);
+                Activity.AgentActivity.SessionEnded(sessionId);
+            }
+            Sessions.SessionWindows.CliDisconnected(pid);
+        };
 
         // Usage row: the session's status line (vs-statusline.ps1) relays the CLI's rate_limits here.
         _server.RateLimitsReceived = rateLimits =>
         {
             if (Ui.UsageLimits.Parse(rateLimits) is { } limits) Ui.BridgeStatus.SetLimits(limits);
         };
-        _server.ModelReceived = (model, effort, fast) => Ui.BridgeStatus.SetModel(new Ui.SessionModel(model, effort, fast));
+        _server.ModelReceived = (transcript, model, effort, fast) =>
+            Ui.BridgeStatus.SetModel(Activity.TranscriptTail.SessionIdOf(transcript), new Ui.SessionModel(model, effort, fast));
 
         // Stats: the Stop hook POSTs the transcript path to /usage; we parse it for tokens/cost.
         _server.UsageHandler = UsageTracker.UpdateFromTranscriptAsync;
@@ -196,7 +205,7 @@ internal sealed class BridgeHost : IDisposable
         // responding"), and the Notification hook POSTs /notify when Claude needs the user (a terminal
         // permission prompt, or it went idle waiting for input). Both raise a main-window InfoBar +
         // taskbar flash via the Notifier; gated by the panel's Notify toggle.
-        _server.StopReceived += Ui.Notifier.TurnEnded;
+        _server.StopReceived += _ => Ui.Notifier.TurnEnded();
         _server.NotifyHandler = (message, _) => { Ui.Notifier.NeedsAttention(message); return Task.CompletedTask; };
 
         // Live activity (the panel's "what is Claude doing" card): the UserPromptSubmit hook opens a turn
@@ -204,13 +213,20 @@ internal sealed class BridgeHost : IDisposable
         // calls and task list straight out of the transcript - no extra hook, no process per tool call.
         _server.PromptSubmitted = (transcript, prompt) =>
         {
-            Activity.AgentActivity.TurnStarted(prompt);
+            // Mark the session's Edits stale rather than clearing them: the previous turn's jump targets
+            // stay readable while the user types, and get replaced by the first edit of the new turn
+            // (issue #44). Per session, so one session's prompt doesn't end another's turn.
+            var sessionId = Sessions.SessionStore.IdFromTranscriptPath(transcript);
+            Ui.BridgeStatus.MarkTurnStale(sessionId, prompt);
+            Activity.AgentActivity.TurnStarted(sessionId ?? "", prompt);
             Activity.TranscriptTail.Follow(transcript);
         };
-        _server.StopReceived += () =>
+        _server.StopReceived += transcript =>
         {
-            Activity.TranscriptTail.Stop();   // one last read picks up the final tool_result
-            Activity.AgentActivity.TurnEnded();
+            var sessionId = Activity.TranscriptTail.SessionIdOf(transcript);
+            Activity.TranscriptTail.Stop(sessionId);   // one last read picks up the final tool_result
+            Activity.AgentActivity.TurnEnded(sessionId);
+            Ui.BridgeStatus.TouchSession(sessionId);
             Ui.BridgeStatus.RaiseSessionsChanged(); // the Sessions tab re-lists (new transcript / title)
         };
 
@@ -256,6 +272,9 @@ internal sealed class BridgeHost : IDisposable
             _watcher.Start();
         }
 
+        // The header shows the model of the session whose terminal tab was activated last.
+        Sessions.ChatFrameWatcher.Start();
+
         Log.Info($"Bridge ready on port {_lockfile.Port}. To connect: run `claude` in your workspace, then /ide.");
     }
 
@@ -277,14 +296,15 @@ internal sealed class BridgeHost : IDisposable
 
         // An edit is proof a turn is running, even if the prompt hook never fired (a user-owned or
         // older UserPromptSubmit script): make sure the activity card is following this transcript.
-        Activity.AgentActivity.EnsureTurn();
+        string sessionId = Activity.TranscriptTail.SessionIdOf(request.TranscriptPath);
+        Activity.AgentActivity.EnsureTurn(sessionId);
         Activity.TranscriptTail.Follow(request.TranscriptPath);
 
         // Snapshot the file BEFORE answering: this is a PreToolUse hook, so the CLI has not written yet
         // and what is on disk right now is the "before" side of the change. Diffing it against the
         // proposed content is what gives the Edits panel a line number per hunk (issue #44).
         string? beforeContents = TryReadForEditLog(filePath);
-        void RecordApplied() => RecordEditRows(filePath, beforeContents, newContents);
+        void RecordApplied() => RecordEditRows(filePath, beforeContents, newContents, sessionId);
 
         // Honor the CLI's own permission mode (issue #17): when the user put the session in a mode that
         // pre-approves edits - including shift+tab's "auto mode", which reports 'auto' (issue #38) - our
@@ -292,7 +312,7 @@ internal sealed class BridgeHost : IDisposable
         if (Ui.BridgeStatus.IsPreApprovingMode(permissionMode))
         {
             Log.Info($"CLI permission mode '{permissionMode}' - allowing {filePath} without the diff");
-            Ui.BridgeStatus.RecordDecision(accepted: true);
+            Ui.BridgeStatus.RecordDecision(accepted: true, sessionId);
             RecordApplied();
             ScheduleReload(filePath);
             return Allow();
@@ -320,7 +340,7 @@ internal sealed class BridgeHost : IDisposable
         if (Ui.BridgeStatus.AutoAcceptEdits)
         {
             Log.Info($"auto-accept on: allowing {filePath} without review");
-            Ui.BridgeStatus.RecordDecision(accepted: true);
+            Ui.BridgeStatus.RecordDecision(accepted: true, sessionId);
             RecordApplied();
             ScheduleReload(filePath);
             return Allow();
@@ -358,10 +378,10 @@ internal sealed class BridgeHost : IDisposable
             var reply = RewriteForUserEdit(request, d.FinalContents);
             if (reply != null)
             {
-                Ui.BridgeStatus.RecordDecision(reply.Allow);
+                Ui.BridgeStatus.RecordDecision(reply.Allow, sessionId);
                 if (reply.Allow)
                 {
-                    RecordEditRows(filePath, beforeContents, d.FinalContents);
+                    RecordEditRows(filePath, beforeContents, d.FinalContents, sessionId);
                     ScheduleReload(filePath);
                 }
                 return reply;
@@ -370,7 +390,7 @@ internal sealed class BridgeHost : IDisposable
             // applied and the edits are lost, which RewriteForUserEdit has already said loudly.
         }
 
-        Ui.BridgeStatus.RecordDecision(d.Accepted);
+        Ui.BridgeStatus.RecordDecision(d.Accepted, sessionId);
         if (d.Accepted)
         {
             RecordApplied(); // only applied edits get a row - the list means "what is in your files now"
@@ -453,7 +473,7 @@ internal sealed class BridgeHost : IDisposable
     }
 
     /// <summary>Diff an applied edit into jump targets and hand them to the panel. Best-effort throughout.</summary>
-    private static void RecordEditRows(string filePath, string? beforeContents, string newContents)
+    private static void RecordEditRows(string filePath, string? beforeContents, string newContents, string? sessionId)
     {
         try
         {
@@ -469,7 +489,7 @@ internal sealed class BridgeHost : IDisposable
                 foreach (var row in rows) row.Snapshot = snapshot;
             }
 
-            Ui.BridgeStatus.RecordEdits(rows); // panel: this turn, compact
+            Ui.BridgeStatus.RecordEdits(rows, sessionId); // panel: this turn, compact
 
             // Output pane: the whole session, double-clickable. Task items are UI-thread-only, and we're
             // on a hook handler thread here, so hop. Fire-and-forget: a missing log must never fail an edit.
@@ -542,11 +562,6 @@ internal sealed class BridgeHost : IDisposable
     /// </summary>
     private async Task<string> GetDebugContextAsync(CancellationToken ct)
     {
-        // This hook is UserPromptSubmit, so reaching it means a new turn just began. Mark the Edits list
-        // stale rather than clearing it: the previous turn's jump targets stay readable while the user
-        // types, and get replaced by the first edit of the new turn (issue #44).
-        Ui.BridgeStatus.MarkTurnStale();
-
         try
         {
             // Bound the UI-thread hop. This hook runs on EVERY prompt; if VS's main thread is busy (a
@@ -921,7 +936,7 @@ internal sealed class BridgeHost : IDisposable
                     ? () => Terminal.VsTerminalLauncher.TryShowFrameAsync(frame, _cts.Token)
                     : () => Terminal.VsTerminalLauncher.TryFocusAsync(_cts.Token, tab),
                 frame == null ? null : title => Terminal.VsTerminalLauncher.TrySetCaption(frame, title),
-                tabTitle);
+                tabTitle, frame);
             return;
         }
 

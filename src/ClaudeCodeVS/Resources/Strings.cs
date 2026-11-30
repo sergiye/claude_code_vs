@@ -36,7 +36,6 @@ internal static class Strings
     // ---- Panel: toolbar buttons ----
     internal static string BtnClear => S(nameof(BtnClear));
     internal static string BtnOutput => S(nameof(BtnOutput));
-    internal static string BtnLaunch => S(nameof(BtnLaunch));
     internal static string BtnExternalConsole => S(nameof(BtnExternalConsole));
     internal static string TipExternalConsole => S(nameof(TipExternalConsole));
     internal static string BtnRelaunch => S(nameof(BtnRelaunch));
@@ -79,6 +78,10 @@ internal static class Strings
     internal static string TipEditsTurn => S(nameof(TipEditsTurn));
     internal static string EditsTurnCurrentFormat => S(nameof(EditsTurnCurrentFormat));
     internal static string EditsTurnPastFormat => S(nameof(EditsTurnPastFormat));
+    internal static string TipEditsSession => S(nameof(TipEditsSession));
+    internal static string EditsSessionFormat => S(nameof(EditsSessionFormat));
+    internal static string EditsSessionFollow => S(nameof(EditsSessionFollow));
+    internal static string EditsSessionUnknown => S(nameof(EditsSessionUnknown));
     internal static string EditsMenuOpen => S(nameof(EditsMenuOpen));
     internal static string EditsMenuShowDiff => S(nameof(EditsMenuShowDiff));
     internal static string EditsLineFormat => S(nameof(EditsLineFormat));
@@ -123,6 +126,7 @@ internal static class Strings
     internal static string NoWorkspace => S(nameof(NoWorkspace));
 
     // ---- Panel: stats card ----
+    internal static string StatsHeader => S(nameof(StatsHeader));
     internal static string StatsEdits => S(nameof(StatsEdits));
     internal static string StatsDebug => S(nameof(StatsDebug));
     internal static string StatsLatest => S(nameof(StatsLatest));
@@ -159,6 +163,7 @@ internal static class Strings
     internal static string TipPaste => S(nameof(TipPaste));
     internal static string BtnCompose => S(nameof(BtnCompose));
     internal static string TipCompose => S(nameof(TipCompose));
+    internal static string TipAttachClear => S(nameof(TipAttachClear));
     internal static string AttachSummaryFormat => S(nameof(AttachSummaryFormat));
     internal static string ChipEstimateFormat => S(nameof(ChipEstimateFormat));
     internal static string ChipNeedsTool => S(nameof(ChipNeedsTool));

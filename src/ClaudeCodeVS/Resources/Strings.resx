@@ -25,9 +25,6 @@
   <data name="BtnOutput" xml:space="preserve">
     <value>Output</value>
   </data>
-  <data name="BtnLaunch" xml:space="preserve">
-    <value>Launch Claude Code</value>
-  </data>
   <data name="BtnExternalConsole" xml:space="preserve">
     <value>External console</value>
   </data>
@@ -44,7 +41,7 @@
     <value>Refresh</value>
   </data>
   <data name="BtnSessionsNew" xml:space="preserve">
-    <value>New</value>
+    <value>New session</value>
   </data>
   <data name="TipSessionResume" xml:space="preserve">
     <value>Double-click to resume this session</value>
@@ -128,6 +125,18 @@ Its transcript, file history and other session data will be removed permanently.
   </data>
   <data name="EditsTurnPastFormat" xml:space="preserve">
     <value>{0} · {1} ({2})</value>
+  </data>
+  <data name="TipEditsSession" xml:space="preserve">
+    <value>Several Claude Code sessions are active: choose which one the edits, statistics and activity card show</value>
+  </data>
+  <data name="EditsSessionFormat" xml:space="preserve">
+    <value>Session: {0}</value>
+  </data>
+  <data name="EditsSessionFollow" xml:space="preserve">
+    <value>Follow the most recent session</value>
+  </data>
+  <data name="EditsSessionUnknown" xml:space="preserve">
+    <value>(unknown session)</value>
   </data>
   <data name="EditsMenuOpen" xml:space="preserve">
     <value>Open</value>
@@ -243,6 +252,9 @@ Its transcript, file history and other session data will be removed permanently.
   </data>
 
   <!-- Panel: stats card -->
+  <data name="StatsHeader" xml:space="preserve">
+    <value>Statistics</value>
+  </data>
   <data name="StatsEdits" xml:space="preserve">
     <value>Edits   ✓ {0} accepted    ✗ {1} rejected</value>
   </data>
@@ -290,13 +302,16 @@ Its transcript, file history and other session data will be removed permanently.
 
   <!-- Panel: attachments -->
   <data name="AttachHint" xml:space="preserve">
-    <value>📎  Attach — drop images/files here, or</value>
+    <value>📎  Attach — drop images/files here</value>
   </data>
   <data name="BtnPaste" xml:space="preserve">
     <value>Paste</value>
   </data>
   <data name="TipPaste" xml:space="preserve">
     <value>Paste from the clipboard: a screenshot (Win+Shift+S), copied files, or copied text (opens in the composer to review/edit, then attaches as .txt). Ctrl+V in the panel works too.</value>
+  </data>
+  <data name="TipAttachClear" xml:space="preserve">
+    <value>Remove all attachments</value>
   </data>
   <data name="BtnCompose" xml:space="preserve">
     <value>Compose</value>
