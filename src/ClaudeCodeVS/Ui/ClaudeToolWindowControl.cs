@@ -1664,6 +1664,8 @@ internal sealed class ClaudeToolWindowControl : UserControl
     /// <summary>The past turn being shown, or null for the current one. A reference, not an index: a new
     /// turn is inserted at the front of the history and would shift every index.</summary>
     private BridgeStatus.EditTurn? _editsTurn;
+    private bool _editsCurrentOnly; // false = all remembered turns, which is what git shows
+    private readonly System.Collections.Generic.HashSet<string> _expandedFiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly System.Collections.Generic.HashSet<string> _collapsedFiles = new(StringComparer.OrdinalIgnoreCase);
     private bool _editsDirty;
 
@@ -1699,7 +1701,11 @@ internal sealed class ClaudeToolWindowControl : UserControl
         _tabEditsBadge.Text = current.Count.ToString();
         _tabEditsBadge.Visibility = current.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        System.Collections.Generic.IReadOnlyList<Edits.EditEntry> edits = _editsTurn == null ? current : _editsTurn.Rows;
+        System.Collections.Generic.IReadOnlyList<Edits.EditEntry> allTurns = history.Count == 0
+            ? current
+            : history.Reverse().SelectMany(t => t.Rows).Concat(current).ToArray();
+        System.Collections.Generic.IReadOnlyList<Edits.EditEntry> edits =
+            _editsTurn != null ? _editsTurn.Rows : _editsCurrentOnly ? current : allTurns;
 
         // The pickers are updated BEFORE the unchanged-list early return below: with no edits yet the
         // list never "changes", and the button used to stay a blank square with only its tooltip.
@@ -1708,9 +1714,9 @@ internal sealed class ClaudeToolWindowControl : UserControl
         _editsSessionButton.Visibility = sessionIds.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         if (sessionIds.Count > 1)
             _editsSessionButton.Content = string.Format(Strings.EditsSessionFormat, EditSessionLabel(sessionId)) + "  ▾";
-        _editsTurnButton.Content = (_editsTurn == null
-            ? string.Format(Strings.EditsTurnCurrentFormat, current.Count)
-            : TurnLabel(_editsTurn)) + "  ▾";
+        _editsTurnButton.Content = (_editsTurn != null ? TurnLabel(_editsTurn)
+            : _editsCurrentOnly ? string.Format(Strings.EditsTurnCurrentFormat, current.Count)
+            : string.Format(Strings.EditsTurnAllFormat, allTurns.Count)) + "  ▾";
         _editsTurnButton.Visibility = history.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         // Runs on every status tick: rebuild only when the list really changed, so the tab's scroll
@@ -1743,7 +1749,7 @@ internal sealed class ClaudeToolWindowControl : UserControl
         }
         foreach (var rows in folder.Files)
         {
-            bool collapsed = _collapsedFiles.Contains(rows[0].FilePath);
+            bool collapsed = !_expandedFiles.Contains(rows[0].FilePath);
             _editsList.Items.Add(BuildEditFileRow(rows, collapsed, depth));
             if (collapsed) continue;
             foreach (var e in rows)
@@ -1842,13 +1848,22 @@ internal sealed class ClaudeToolWindowControl : UserControl
         var sessionId = FocusedSession();
         var history = BridgeStatus.EditHistoryFor(sessionId);
         var menu = MakeThemedMenu();
+        var currentRows = BridgeStatus.TurnEditsFor(sessionId);
+        var allItem = new MenuItem
+        {
+            Header = string.Format(Strings.EditsTurnAllFormat, history.Sum(t => t.Rows.Length) + currentRows.Count),
+            IsCheckable = true,
+            IsChecked = _editsTurn == null && !_editsCurrentOnly,
+        };
+        allItem.Click += (s, e) => { _editsTurn = null; _editsCurrentOnly = false; _editsDirty = true; RefreshEdits(); };
+        menu.Items.Add(allItem);
         var currentItem = new MenuItem
         {
-            Header = string.Format(Strings.EditsTurnCurrentFormat, BridgeStatus.TurnEditsFor(sessionId).Count),
+            Header = string.Format(Strings.EditsTurnCurrentFormat, currentRows.Count),
             IsCheckable = true,
-            IsChecked = _editsTurn == null,
+            IsChecked = _editsTurn == null && _editsCurrentOnly,
         };
-        currentItem.Click += (s, e) => { _editsTurn = null; _editsDirty = true; RefreshEdits(); };
+        currentItem.Click += (s, e) => { _editsTurn = null; _editsCurrentOnly = true; _editsDirty = true; RefreshEdits(); };
         menu.Items.Add(currentItem);
         foreach (var turn in history)
         {
@@ -1884,7 +1899,7 @@ internal sealed class ClaudeToolWindowControl : UserControl
         row.Children.Add(summary);
         row.MouseLeftButtonUp += (s, e) =>
         {
-            if (!_collapsedFiles.Remove(first.FilePath)) _collapsedFiles.Add(first.FilePath);
+            if (!_expandedFiles.Remove(first.FilePath)) _expandedFiles.Add(first.FilePath);
             _editsDirty = true;
             RefreshEdits();
         };

@@ -120,6 +120,9 @@ Its transcript, file history and other session data will be removed permanently.
   <data name="TipEditsTurn" xml:space="preserve">
     <value>Choose which turn's edits to show</value>
   </data>
+  <data name="EditsTurnAllFormat" xml:space="preserve">
+    <value>All turns ({0})</value>
+  </data>
   <data name="EditsTurnCurrentFormat" xml:space="preserve">
     <value>Current turn ({0})</value>
   </data>

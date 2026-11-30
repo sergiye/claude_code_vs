@@ -122,6 +122,9 @@
   <data name="TipEditsTurn" xml:space="preserve">
     <value>选择要显示哪一轮的编辑</value>
   </data>
+  <data name="EditsTurnAllFormat" xml:space="preserve">
+    <value>所有轮次（{0}）</value>
+  </data>
   <data name="EditsTurnCurrentFormat" xml:space="preserve">
     <value>当前轮次（{0}）</value>
   </data>

@@ -241,7 +241,14 @@ internal static class SessionStore
 
     /// <summary>The session id is the transcript's file name (what the hooks report as transcript_path).</summary>
     public static string? IdFromTranscriptPath(string? transcriptPath)
-        => string.IsNullOrEmpty(transcriptPath) ? null : Path.GetFileNameWithoutExtension(transcriptPath);
+    {
+        if (string.IsNullOrEmpty(transcriptPath)) return null;
+        // A subagent's transcript is <session>\subagents\agent-*.jsonl: its edits belong to the parent session.
+        var dir = Path.GetDirectoryName(transcriptPath);
+        if (string.Equals(Path.GetFileName(dir), "subagents", StringComparison.OrdinalIgnoreCase))
+            return Path.GetFileName(Path.GetDirectoryName(dir));
+        return Path.GetFileNameWithoutExtension(transcriptPath);
+    }
 
     private static string TitleOf(FileInfo f) => Read(f).Title;
 

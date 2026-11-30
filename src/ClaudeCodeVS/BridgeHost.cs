@@ -217,7 +217,9 @@ internal sealed class BridgeHost : IDisposable
             // stay readable while the user types, and get replaced by the first edit of the new turn
             // (issue #44). Per session, so one session's prompt doesn't end another's turn.
             var sessionId = Sessions.SessionStore.IdFromTranscriptPath(transcript);
-            Ui.BridgeStatus.MarkTurnStale(sessionId, prompt);
+            // A prompt while the previous turn has not ended (queued follow-up) continues the same turn.
+            if (sessionId == null || !Activity.AgentActivity.Get(sessionId).TurnActive)
+                Ui.BridgeStatus.MarkTurnStale(sessionId, prompt);
             Activity.AgentActivity.TurnStarted(sessionId ?? "", prompt);
             Activity.TranscriptTail.Follow(transcript);
         };

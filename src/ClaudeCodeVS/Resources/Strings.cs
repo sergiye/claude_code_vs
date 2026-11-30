@@ -76,6 +76,7 @@ internal static class Strings
 
     // ---- Panel: EDITS tab ----
     internal static string TipEditsTurn => S(nameof(TipEditsTurn));
+    internal static string EditsTurnAllFormat => S(nameof(EditsTurnAllFormat));
     internal static string EditsTurnCurrentFormat => S(nameof(EditsTurnCurrentFormat));
     internal static string EditsTurnPastFormat => S(nameof(EditsTurnPastFormat));
     internal static string TipEditsSession => S(nameof(TipEditsSession));

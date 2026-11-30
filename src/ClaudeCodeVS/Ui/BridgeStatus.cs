@@ -435,7 +435,7 @@ internal static class BridgeStatus
     // shared list let one session's prompt end another's turn and mixed their edits. Keyed by session id
     // (the transcript's file name); "" collects whatever arrived from a hook that sent no transcript path.
 
-    private const int MaxTurnEdits = 60;
+    private const int MaxTurnEdits = 1000;
     private const int MaxTurnHistory = 10;
     private const int MaxSessions = 8;
     private static readonly Dictionary<string, SessionState> SessionStates = new(StringComparer.OrdinalIgnoreCase);
