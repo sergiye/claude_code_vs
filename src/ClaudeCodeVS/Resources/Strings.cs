@@ -60,7 +60,9 @@ internal static class Strings
     // ---- Panel: tabs / layout ----
     internal static string TabEdits => S(nameof(TabEdits));
     internal static string EditsEmpty => S(nameof(EditsEmpty));
-    internal static string TipSplitter => S(nameof(TipSplitter));
+    internal static string SectionAttachments => S(nameof(SectionAttachments));
+    internal static string TipSectionResize => S(nameof(TipSectionResize));
+    internal static string SectionConnection => S(nameof(SectionConnection));
     internal static string TipSettings => S(nameof(TipSettings));
     internal static string ToggleUsage => S(nameof(ToggleUsage));
     internal static string TipUsageToggle => S(nameof(TipUsageToggle));
@@ -101,10 +103,6 @@ internal static class Strings
     internal static string SessionPreviewYou => S(nameof(SessionPreviewYou));
     internal static string UsageResetsFormat => S(nameof(UsageResetsFormat));
     internal static string UsageTooltip => S(nameof(UsageTooltip));
-    internal static string ModelLabel => S(nameof(ModelLabel));
-    internal static string ModelEffortFormat => S(nameof(ModelEffortFormat));
-    internal static string ModelFastMode => S(nameof(ModelFastMode));
-    internal static string ModelTooltip => S(nameof(ModelTooltip));
     internal static string SessionsEmpty => S(nameof(SessionsEmpty));
     internal static string SessionActive => S(nameof(SessionActive));
 

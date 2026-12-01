@@ -88,17 +88,8 @@ internal sealed class ClaudeToolWindowControl : UserControl
     private readonly StackPanel _sessionsList;
     private readonly TextBox _sessionsFilter;
     private readonly FrameworkElement _sessionsCard;
-    private readonly Border _tabActivity;
-    private readonly Border _tabEdits;
-    private readonly Border _tabSessions;
-    private readonly RowDefinition _topRow;
-    private readonly RowDefinition _tabsRow;
-
-    private enum PanelTab { Activity, Edits, Sessions }
-
-    /// <summary>The tab area never shrinks below this; the top section scrolls instead.</summary>
-    private const double TabsMinHeight = 200;
-    private const double SplitterHeight = 9;
+    /// <summary>Cap for the list bodies: the whole panel scrolls, so an inner scroller needs a ceiling.</summary>
+    private const double SectionBodyMaxHeight = 300;
     private int _sessionsLoadGen; // a slow listing must not overwrite a newer one
 
     public ClaudeToolWindowControl()
@@ -108,18 +99,9 @@ internal sealed class ClaudeToolWindowControl : UserControl
         SetResourceReference(TextBlock.ForegroundProperty, VsBrushes.ToolWindowTextKey);
         FontScale.BindRoot(this);
 
-        // Layout: [top section: status, toolbar, cards - scrolls when it doesn't fit]
-        //         [splitter: drag to move the boundary, double-click to reset]
-        //         [tabs: ACTIVITY / EDITS / SESSIONS - always at least TabsMinHeight tall]
-        // The top row is Auto but capped (see ClampTopRow), so a tall top section scrolls instead of
-        // pushing the tabs off the bottom of the panel.
-        var root = new Grid { Margin = new Thickness(10, 8, 10, 8) };
-        _topRow = new RowDefinition { Height = GridLength.Auto };
-        _tabsRow = new RowDefinition { Height = new GridLength(1, GridUnitType.Star), MinHeight = TabsMinHeight };
-        root.RowDefinitions.Add(_topRow);
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(_tabsRow);
-        var topStack = new StackPanel();
+        // Layout: one scrolling column - collapsible sections (Connection, Sessions, Edits, Activity) with
+        // the warning / pending / attach cards between them. Each section remembers its collapsed state.
+        var topStack = new StackPanel { Margin = new Thickness(10, 8, 10, 8) };
 
         // ---- Row 0: header (status pill) ----
         // No "Claude Code" text here: the tool window's own Caption (ClaudeToolWindow.cs) already shows
@@ -409,7 +391,8 @@ internal sealed class ClaudeToolWindowControl : UserControl
         var editsPane = new DockPanel { LastChildFill = true };
         DockPanel.SetDock(editsHead, Dock.Top);
         editsPane.Children.Add(editsHead);
-        editsPane.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = editsStack });
+        var editsScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = SectionBodyMaxHeight, Content = editsStack };
+        editsPane.Children.Add(editsScroll);
         _editsCard = editsPane;
 
         // ---- Row 7: attachments (drop/paste target + staged chips) ----
@@ -478,18 +461,6 @@ internal sealed class ClaudeToolWindowControl : UserControl
         // Ctrl+V anywhere in the panel = the Paste image button.
         CommandBindings.Add(new CommandBinding(ApplicationCommands.Paste, (s, e) => PasteFromClipboard()));
 
-        // Tab switching from the keyboard. Ctrl+PageDown/PageUp always reach the panel; Ctrl+Tab only when VS
-        // doesn't claim it first for its own window switcher.
-        PreviewKeyDown += (s, e) =>
-        {
-            if ((Keyboard.Modifiers & ModifierKeys.Control) == 0) return;
-            var key = e.Key == Key.System ? e.SystemKey : e.Key;
-            bool back = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
-            if (key == Key.Tab) { CycleTab(back ? -1 : 1); e.Handled = true; }
-            else if (key == Key.PageDown) { CycleTab(1); e.Handled = true; }
-            else if (key == Key.PageUp) { CycleTab(-1); e.Handled = true; }
-        };
-
         // ---- Row 8: sessions (past CLI sessions of this workspace; double-click = resume) ----
         // The CLI owns the session store (~/.claude/projects/...); we only list it and launch
         // `claude --resume <id>` / `--continue` in a new terminal. Collapsed by default: zero panel height
@@ -520,6 +491,7 @@ internal sealed class ClaudeToolWindowControl : UserControl
         var sessionsScroll = new ScrollViewer
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            MaxHeight = SectionBodyMaxHeight,
             Content = _sessionsList,
         };
         var sessionsPane = new DockPanel { LastChildFill = true, Focusable = true, FocusVisualStyle = null };
@@ -541,6 +513,8 @@ internal sealed class ClaudeToolWindowControl : UserControl
             Background = Brushes.Transparent,
             FontFamily = Mono,
             Padding = new Thickness(2),
+            MinHeight = 60,
+            MaxHeight = SectionBodyMaxHeight,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Document = new FlowDocument { PagePadding = new Thickness(0) },
@@ -577,86 +551,29 @@ internal sealed class ClaudeToolWindowControl : UserControl
         _feed.ContextMenu = feedMenu;
         ApplyFeedWrap();
 
-        // Hand-rolled tab strip rather than TabControl: the stock one ignores the VS theme in a tool
-        // window; this is two themed headers with an accent underline, like the Output window's tabs.
-        _tabActivity = MakeTabHeader(Strings.FeedLabel, () => SelectTab(PanelTab.Activity), out _tabActivityBadge);
-        _tabEdits = MakeTabHeader(Strings.TabEdits, () => SelectTab(PanelTab.Edits), out _tabEditsBadge);
-        _tabSessions = MakeTabHeader(Strings.SessionsHeader, () => SelectTab(PanelTab.Sessions), out _tabSessionsBadge);
+        _sessionsCard = sessionsPane;
+        var connectionSection = MakeSection("connection", Strings.SectionConnection, header, null, false, out _);
+        var attachSection = MakeSection("attachments", Strings.SectionAttachments, attachCard, null, false, out _attachBadge, OnAttachDrop);
+        attachCard.Margin = new Thickness(0);
+        var sessionsSection = MakeSection("sessions", Strings.SessionsHeader, _sessionsCard, () => { if (_wired) RefreshSessions(); }, false, out _tabSessionsBadge, resizable: sessionsScroll);
+        var editsSection = MakeSection("edits", Strings.TabEdits, _editsCard, null, false, out _tabEditsBadge, resizable: editsScroll);
+        var activitySection = MakeSection("activity", Strings.FeedLabel, _feed, () => _tabActivityBadge.Visibility = Visibility.Collapsed, false, out _tabActivityBadge, resizable: _feed);
         _tabActivityBadge.Text = "●";
         _tabSessionsBadge.Foreground = OpenDot;
-        var tabStrip = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
-        tabStrip.Children.Add(_tabSessions);
-        tabStrip.Children.Add(_tabEdits);
-        tabStrip.Children.Add(_tabActivity);
 
-        _sessionsCard = sessionsPane;
-        var tabBody = new Grid();
-        tabBody.Children.Add(_feed);
-        tabBody.Children.Add(_editsCard);
-        tabBody.Children.Add(sessionsPane);
-        var tabHost = new DockPanel { LastChildFill = true };
-        DockPanel.SetDock(tabStrip, Dock.Top);
-        tabHost.Children.Add(tabStrip);
-        tabHost.Children.Add(tabBody);
-        Grid.SetRow(tabHost, 2);
-        // The last tab the user picked (SESSIONS, the first tab, on a fresh install); its content loads
-        // once the panel is wired (Attach).
-        SelectTab(Enum.TryParse(PanelSettings.GetString(PanelSettings.SelectedTabKey, ""), out PanelTab savedTab) ? savedTab : PanelTab.Sessions);
-        _layoutRestored = true;
-
-        topStack.Children.Add(header);
+        topStack.Children.Add(connectionSection);
         topStack.Children.Add(_toolsWarningCard);
         topStack.Children.Add(_pendingCard);
-        topStack.Children.Add(attachCard);
-        var topScroll = new ScrollViewer
+        topStack.Children.Add(attachSection);
+        topStack.Children.Add(sessionsSection);
+        topStack.Children.Add(editsSection);
+        topStack.Children.Add(activitySection);
+        var root = new ScrollViewer
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Content = topStack,
         };
-        Grid.SetRow(topScroll, 0);
-
-        // The boundary between the two is the user's to move; double-click gives it back to Auto,
-        // and whichever mode is current (Auto or a dragged height) is what the next VS session starts in.
-        var splitter = new GridSplitter
-        {
-            Height = SplitterHeight,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            VerticalAlignment = VerticalAlignment.Center,
-            ResizeDirection = GridResizeDirection.Rows,
-            ResizeBehavior = GridResizeBehavior.PreviousAndNext,
-            Background = Brushes.Transparent,
-            Cursor = Cursors.SizeNS,
-            ToolTip = Strings.TipSplitter,
-            Template = SplitterTemplate(),
-        };
-        splitter.MouseDoubleClick += (s, e) =>
-        {
-            _topRow.Height = GridLength.Auto;
-            _tabsRow.Height = new GridLength(1, GridUnitType.Star);
-            ClampTopRow(root);
-            PanelSettings.SetString(PanelSettings.TopHeightKey, "");
-        };
-        splitter.DragCompleted += (s, e) =>
-        {
-            ClampTopRow(root);
-            // A double-click is also a zero-length drag: its second mouse-up lands here right after the
-            // double-click handler restored Auto. Only a real move (which turns the row into a fixed
-            // size) may persist a height, or Auto would never survive a restart.
-            if (e.Canceled || _topRow.Height.IsAuto) return;
-            // Remember the boundary (the top section's height) across VS restarts.
-            PanelSettings.SetString(PanelSettings.TopHeightKey,
-                _topRow.ActualHeight.ToString("0", System.Globalization.CultureInfo.InvariantCulture));
-        };
-        if (double.TryParse(PanelSettings.GetString(PanelSettings.TopHeightKey, ""), System.Globalization.NumberStyles.Float,
-                System.Globalization.CultureInfo.InvariantCulture, out var savedTop) && savedTop > 0)
-            _topRow.Height = new GridLength(savedTop);
-        Grid.SetRow(splitter, 1);
-
-        root.Children.Add(topScroll);
-        root.Children.Add(splitter);
-        root.Children.Add(tabHost);
-        root.SizeChanged += (s, e) => ClampTopRow(root);
         Content = root;
 
         // 1s tick keeps the "connected for N" readout live without an event per second.
@@ -834,8 +751,7 @@ internal sealed class ClaudeToolWindowControl : UserControl
     {
         var usage = BridgeStatus.Limits;
         if (usage != null && !usage.HasCurrent) usage = null;
-        var model = BridgeStatus.CurrentModel;
-        if ((usage == null && model == null) || !BridgeStatus.UsageStatusLine)
+        if (usage == null || !BridgeStatus.UsageStatusLine)
         {
             _usageGrid.Visibility = Visibility.Collapsed;
             _usageSignature = null;
@@ -845,7 +761,7 @@ internal sealed class ClaudeToolWindowControl : UserControl
         // Runs every second: rebuild only when what the rows say changes (values, a window expiring, or
         // the day rolling over, which turns "Sun 1:00" into "1:00").
         string Sig(UsageWindow? w) => w == null || !w.IsCurrent ? "-" : $"{Math.Round(w.Percent)}@{w.ResetsAt?.ToUnixTimeSeconds()}";
-        var signature = $"{model?.Name}|{model?.Effort}|{model?.Fast}|{Sig(usage?.FiveHour)}|{Sig(usage?.SevenDay)}|{Sig(usage?.Spend)}|{DateTime.Today:yyyyMMdd}";
+        var signature = $"{Sig(usage.FiveHour)}|{Sig(usage.SevenDay)}|{Sig(usage.Spend)}|{DateTime.Today:yyyyMMdd}";
         if (signature == _usageSignature) return;
         _usageSignature = signature;
 
@@ -888,31 +804,9 @@ internal sealed class ClaudeToolWindowControl : UserControl
             Grid.SetColumn(value, 2);
             _usageGrid.Children.Add(value);
         }
-        if (model != null)
-        {
-            _usageGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
-            var name = Font(new TextBlock { Text = Strings.ModelLabel, Margin = new Thickness(0, 1, 8, 1), VerticalAlignment = VerticalAlignment.Center }, 1.0);
-            name.SetResourceReference(ForegroundProperty, VsBrushes.ToolWindowTextKey);
-            _usageGrid.Children.Add(name);
-
-            var value = Font(new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = Strings.ModelTooltip }, 1.0);
-            value.SetResourceReference(ForegroundProperty, VsBrushes.ToolWindowTextKey);
-            value.Inlines.Add(new Run(model.Name) { FontWeight = FontWeights.SemiBold });
-            if (model.Effort != null)
-                value.Inlines.Add(new Run("  " + string.Format(Strings.ModelEffortFormat, model.Effort)) { Foreground = DimText });
-            if (model.Fast)
-                value.Inlines.Add(new Run("  " + Strings.ModelFastMode) { Foreground = DimText });
-            Grid.SetColumn(value, 1);
-            Grid.SetColumnSpan(value, 2);
-            _usageGrid.Children.Add(value);
-        }
-        if (usage != null)
-        {
-            Add(usage.FiveHour, Strings.UsageFiveHourLabel);
-            Add(usage.SevenDay, Strings.UsageSevenDayLabel);
-            Add(usage.Spend, Strings.UsageSpendLabel);
-        }
+        Add(usage.FiveHour, Strings.UsageFiveHourLabel);
+        Add(usage.SevenDay, Strings.UsageSevenDayLabel);
+        Add(usage.Spend, Strings.UsageSpendLabel);
         _usageGrid.Visibility = Visibility.Visible;
     }
 
@@ -1565,37 +1459,13 @@ internal sealed class ClaudeToolWindowControl : UserControl
         _ = BridgeStatus.SwitchSessionAction?.Invoke(session.Id);
     }
 
-    private void SelectTab(PanelTab tab)
-    {
-        _currentTab = tab;
-        _feed.Visibility = tab == PanelTab.Activity ? Visibility.Visible : Visibility.Collapsed;
-        _editsCard.Visibility = tab == PanelTab.Edits ? Visibility.Visible : Visibility.Collapsed;
-        _sessionsCard.Visibility = tab == PanelTab.Sessions ? Visibility.Visible : Visibility.Collapsed;
-        SetTabSelected(_tabActivity, tab == PanelTab.Activity);
-        SetTabSelected(_tabEdits, tab == PanelTab.Edits);
-        SetTabSelected(_tabSessions, tab == PanelTab.Sessions);
-        if (tab == PanelTab.Activity) _tabActivityBadge.Visibility = Visibility.Collapsed; // read
-        if (tab == PanelTab.Sessions && _wired) RefreshSessions();
-        if (_layoutRestored) PanelSettings.SetString(PanelSettings.SelectedTabKey, tab.ToString());
-    }
-
-    private PanelTab _currentTab = PanelTab.Sessions;
-    private bool _layoutRestored;
     private readonly TextBlock _tabActivityBadge;
     private readonly TextBlock _tabEditsBadge;
+    private readonly TextBlock _attachBadge;
     private readonly TextBlock _tabSessionsBadge;
     private static readonly Brush OpenDot = Freeze(Color.FromRgb(0x3F, 0xB9, 0x50));
 
-    /// <summary>Tab order as shown, for Ctrl+Tab / Ctrl+PageDown cycling.</summary>
-    private static readonly PanelTab[] TabOrder = { PanelTab.Sessions, PanelTab.Edits, PanelTab.Activity };
-
-    private void CycleTab(int direction)
-    {
-        int i = Array.IndexOf(TabOrder, _currentTab);
-        SelectTab(TabOrder[(i + direction + TabOrder.Length) % TabOrder.Length]);
-    }
-
-    /// <summary>A warning or error was logged while ACTIVITY wasn't showing: dot the tab (red beats amber).</summary>
+    /// <summary>A warning or error was logged while ACTIVITY was collapsed: dot its header (red beats amber).</summary>
     private void MarkActivityUnread(bool error)
     {
         if (_tabActivityBadge.Visibility != Visibility.Visible || error)
@@ -1604,57 +1474,115 @@ internal sealed class ClaudeToolWindowControl : UserControl
     }
 
     /// <summary>
-    /// Cap the top section so the tab area keeps at least <see cref="TabsMinHeight"/>: the top row is
-    /// Auto (sized to its content) until the user drags the splitter, and an Auto row ignores the star
-    /// row's MinHeight - without this cap, a tall top section pushed the tabs off the panel.
+    /// A collapsible section: a clickable header (chevron, upper-cased title, optional badge) over a body.
+    /// The collapsed state is remembered per section id. <paramref name="onExpanded"/> runs when the user
+    /// expands it (not at construction).
     /// </summary>
-    private void ClampTopRow(Grid root)
+    private static StackPanel MakeSection(string id, string title, FrameworkElement body, Action? onExpanded, bool defaultCollapsed, out TextBlock badge, DragEventHandler? onDrop = null, FrameworkElement? resizable = null)
     {
-        double available = root.ActualHeight - TabsMinHeight - SplitterHeight;
-        _topRow.MaxHeight = Math.Max(48, available);
-    }
-
-    /// <summary>A thin divider line centred in the splitter's grab area.</summary>
-    private static ControlTemplate SplitterTemplate()
-    {
-        var grip = new System.Windows.FrameworkElementFactory(typeof(Border));
-        grip.SetValue(Border.BackgroundProperty, Brushes.Transparent);
-        var line = new System.Windows.FrameworkElementFactory(typeof(Border));
-        line.SetValue(HeightProperty, 1.0);
-        line.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
-        line.SetValue(Border.BackgroundProperty, Divider);
-        grip.AppendChild(line);
-        return new ControlTemplate(typeof(GridSplitter)) { VisualTree = grip };
-    }
-
-    private static void SetTabSelected(Border tab, bool selected)
-    {
-        tab.BorderThickness = new Thickness(0, 0, 0, 2);
-        tab.Opacity = selected ? 1.0 : 0.6;
-        if (selected) tab.SetResourceReference(Border.BorderBrushProperty, VsBrushes.ControlLinkTextKey);
-        else tab.BorderBrush = Brushes.Transparent;
-    }
-
-    /// <summary>A tab header: the upper-cased label plus a small badge (a count or a dot), hidden when empty.</summary>
-    private static Border MakeTabHeader(string text, Action onClick, out TextBlock badge)
-    {
-        var label = Font(new TextBlock { Text = text.ToUpperInvariant(), FontWeight = FontWeights.SemiBold }, 0.96);
+        string key = PanelSettings.SectionCollapsedPrefix + id;
+        bool collapsed = PanelSettings.GetBool(key, defaultCollapsed);
+        var chevron = Font(new TextBlock { Width = 14, Opacity = 0.7, VerticalAlignment = VerticalAlignment.Center }, 0.96);
+        chevron.SetResourceReference(ForegroundProperty, VsBrushes.ToolWindowTextKey);
+        var label = Font(new TextBlock { Text = title.ToUpperInvariant(), FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center }, 0.96);
         label.SetResourceReference(ForegroundProperty, VsBrushes.ToolWindowTextKey);
-        badge = Font(new TextBlock { Margin = new Thickness(5, 0, 0, 0), Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Center }, 0.85);
-        badge.SetResourceReference(ForegroundProperty, VsBrushes.ToolWindowTextKey);
-        var face = new StackPanel { Orientation = Orientation.Horizontal };
-        face.Children.Add(label);
-        face.Children.Add(badge);
-        var tab = new Border
+        var badgeText = Font(new TextBlock { Margin = new Thickness(5, 0, 0, 0), Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Center }, 0.85);
+        badgeText.SetResourceReference(ForegroundProperty, VsBrushes.ToolWindowTextKey);
+        badge = badgeText;
+        var head = new StackPanel
         {
-            Background = Brushes.Transparent,
-            Padding = new Thickness(8, 3, 8, 3),
-            Margin = new Thickness(0, 0, 4, 0),
+            Orientation = Orientation.Horizontal,
             Cursor = Cursors.Hand,
-            Child = face,
+            Background = Brushes.Transparent,
+            Margin = new Thickness(0, 2, 0, 4),
         };
-        tab.MouseLeftButtonUp += (s, e) => onClick();
-        return tab;
+        head.Children.Add(chevron);
+        head.Children.Add(label);
+        head.Children.Add(badgeText);
+
+        // A thin drag handle under the body resizes `resizable` (the scrolling part of it). Until dragged
+        // the element keeps its automatic height, capped at SectionBodyMaxHeight; double-click returns to that.
+        System.Windows.Controls.Primitives.Thumb? grip = null;
+        string heightKey = PanelSettings.SectionHeightPrefix + id;
+        if (resizable != null)
+        {
+            var line = new FrameworkElementFactory(typeof(Border));
+            line.SetValue(HeightProperty, 1.0);
+            line.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
+            line.SetValue(Border.BackgroundProperty, Divider);
+            var area = new FrameworkElementFactory(typeof(Border));
+            area.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+            area.AppendChild(line);
+            grip = new System.Windows.Controls.Primitives.Thumb
+            {
+                Height = 8,
+                Cursor = Cursors.SizeNS,
+                ToolTip = Strings.TipSectionResize,
+                Template = new ControlTemplate(typeof(System.Windows.Controls.Primitives.Thumb)) { VisualTree = area },
+            };
+            var target = resizable;
+            grip.DragDelta += (s, e) =>
+            {
+                double h = Math.Max(40, Math.Min(2000, target.ActualHeight + e.VerticalChange));
+                target.MaxHeight = double.PositiveInfinity;
+                target.Height = h;
+            };
+            grip.DragCompleted += (s, e) =>
+            {
+                if (!e.Canceled && !double.IsNaN(target.Height))
+                    PanelSettings.SetString(heightKey, target.Height.ToString("0", System.Globalization.CultureInfo.InvariantCulture));
+            };
+            grip.MouseDoubleClick += (s, e) =>
+            {
+                target.ClearValue(HeightProperty);
+                target.MaxHeight = SectionBodyMaxHeight;
+                PanelSettings.SetString(heightKey, "");
+            };
+            if (double.TryParse(PanelSettings.GetString(heightKey, ""), System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out var savedHeight) && savedHeight >= 40)
+            {
+                target.MaxHeight = double.PositiveInfinity;
+                target.Height = savedHeight;
+            }
+        }
+
+        void Apply()
+        {
+            chevron.Text = collapsed ? "▸" : "▾";
+            body.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+            if (grip != null) grip.Visibility = body.Visibility;
+        }
+        Apply();
+        head.MouseLeftButtonUp += (s, e) =>
+        {
+            collapsed = !collapsed;
+            Apply();
+            PanelSettings.SetBool(key, collapsed);
+            if (!collapsed) onExpanded?.Invoke();
+        };
+        // Dropping on the header works while collapsed: it expands the section, then hands over the drop.
+        if (onDrop != null)
+        {
+            head.AllowDrop = true;
+            head.DragOver += OnAttachDragOver;
+            head.Drop += (s, e) =>
+            {
+                if (collapsed)
+                {
+                    collapsed = false;
+                    Apply();
+                    PanelSettings.SetBool(key, false);
+                    onExpanded?.Invoke();
+                }
+                onDrop(s, e);
+            };
+        }
+
+        var section = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
+        section.Children.Add(head);
+        section.Children.Add(body);
+        if (grip != null) section.Children.Add(grip);
+        return section;
     }
 
     private Button _editsSessionButton = null!;
@@ -2102,6 +2030,8 @@ internal sealed class ClaudeToolWindowControl : UserControl
         _attachChips.Children.Clear();
         _attachChips.Visibility = items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         _attachClear.Visibility = items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        _attachBadge.Text = items.Count.ToString();
+        _attachBadge.Visibility = items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
 
         // Tray total: the estimated token cost of reading everything staged (images by Anthropic's
         // (w×h)/750 formula, text by bytes/4). "+" flags items with no estimate (e.g. PDFs).

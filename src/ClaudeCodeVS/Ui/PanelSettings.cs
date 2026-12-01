@@ -20,8 +20,8 @@ internal static class PanelSettings
     public const string FeedTimestampsKey = "ActivityTimestamps";
     public const string UsageStatusLineKey = "UsageStatusLine";
     public const string FeedWarningsOnlyKey = "ActivityWarningsOnly";
-    public const string SelectedTabKey = "SelectedTab";
-    public const string TopHeightKey = "TopSectionHeight"; // "" = automatic
+    public const string SectionCollapsedPrefix = "SectionCollapsed."; // + section id
+    public const string SectionHeightPrefix = "SectionHeight."; // + section id; "" = automatic
     public const string StatsCollapsedKey = "EditsStatsCollapsed";
 
     public static string GetString(string key, string fallback)
